@@ -122,7 +122,7 @@ export class BoardView {
   pane: Pane = "Posts";
   zoom = false;
   follow = true;
-  showMessage = false;
+  showMessage: boolean;
   details = false;
   filter?: string;
   private conversation?: AgentDetail;
@@ -147,12 +147,14 @@ export class BoardView {
     refresh: () => void,
     close: (request?: Pending) => void,
     conversation?: string,
+    showMessage = false,
   ) {
     this.swarm = swarm;
     this.theme = theme;
     this.rows = rows;
     this.refresh = refresh;
     this.close = close;
+    this.showMessage = showMessage;
     if (conversation) this.openConversation(conversation);
     let lastSecond = 0;
     this.timer = setInterval(() => {

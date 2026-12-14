@@ -346,6 +346,41 @@ test("board keyboard navigation, nested escape and terminal width", async (t) =>
 });
 
 
+test("board can open Message without taking focus and resets on reopening", (t) => {
+  initTheme("dark", false);
+  const { s } = fixture(t);
+  s.board.post("coordinator", "first message");
+  s.board.post("coordinator", "latest message");
+  let height = 28;
+  const theme = {
+    fg: (_: string, text: string) => text,
+    bold: (text: string) => text,
+    style: (text: string) => text,
+  } as unknown as Theme;
+  const open = () => {
+    const view = new BoardView(s, theme, () => height, () => {}, () => {}, undefined, true);
+    t.after(() => view.dispose());
+    return view;
+  };
+  const view = open();
+  assert.equal(view.pane, "Posts");
+  assert.match(view.render(100).join("\n"), /Message · #2/);
+  view.handleInput("k");
+  assert.match(view.render(100).join("\n"), /Message · #1/);
+  view.handleInput("\r");
+  assert.doesNotMatch(view.render(100).join("\n"), /Message ·/);
+  view.handleInput("\r");
+  assert.match(view.render(100).join("\n"), /Message · #1/);
+  view.handleInput("\r");
+  const reopened = open();
+  assert.equal(reopened.pane, "Posts");
+  assert.match(reopened.render(100).join("\n"), /Message · #2/);
+  height = 10;
+  assert.match(reopened.render(30).join("\n"), /Posts ·/);
+  reopened.handleInput("\t");
+  assert.match(reopened.render(30).join("\n"), /Message · #2/);
+});
+
 test("Kitty cards wrap by available width while the non-image roster stays single-column", (t) => {
   const caps = getCapabilities();
   t.after(() => setCapabilities(caps));

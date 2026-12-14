@@ -113,7 +113,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
     }
   }
 
-  async function board(ctx: ExtensionContext, member?: string) {
+  async function board(ctx: ExtensionContext, member?: string, showMessage = false) {
     if (overlay || dialog) return;
     if (!swarm.board.goal) return ctx.ui.notify("No swarm in this conversation. Use /swarm <task>.", "info");
     if (ctx.mode !== "tui") return ctx.ui.notify(swarm.status(), "info");
@@ -131,6 +131,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
             () => tui.requestRender(),
             done,
             member,
+            showMessage,
           );
         },
         { overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left" } },
@@ -278,7 +279,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
       if (selected) await board(ctx, selected.split(" · ")[0]);
     },
   });
-  pi.registerShortcut("alt+s", { description: "Open swarm board", handler: (ctx) => board(ctx) });
+  pi.registerShortcut("alt+s", { description: "Open swarm board", handler: (ctx) => board(ctx, undefined, true) });
   pi.registerShortcut("alt+x", {
     description: "Dismiss swarm row",
     handler: (ctx) => {
