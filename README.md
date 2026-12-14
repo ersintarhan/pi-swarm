@@ -1,10 +1,10 @@
 # pi-swarm-board
 
-English · [简体中文](README.zh-CN.md)
+English · [简体中文](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/README.zh-CN.md)
 
 Run parallel workers in a Pi session. The main conversation coordinates the work; workers use separate model contexts and report on a shared board. You can inspect each worker’s tool calls and review uncommitted Git changes without leaving Pi.
 
-![Swarm Board with pixel bees, the worker roster, recent posts, and an open Message pane](docs/screenshots/board.png)
+![Swarm Board with pixel bees, the worker roster, recent posts, and an open Message pane](https://raw.githubusercontent.com/marshamonkey25-hue/pi-swarm-board/74191ab283d46ac4341939eda11b528d1ccf58d6/docs/screenshots/board.png)
 
 Inspired by [Swarm in Antigravity CLI](https://antigravity.google/docs/swarm/). This is an independent Pi extension, not an official port. It does not require Antigravity or provide its app, remote sandbox, or cloud sync. [View screenshots on GitHub](https://github.com/marshamonkey25-hue/pi-swarm-board/tree/main/docs/screenshots).
 
@@ -16,7 +16,7 @@ Tested with Pi 1.10.0 (`@earendil-works`), Node.js 26, and Linux. The extension 
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-Restart Pi after installing. To try it once, run `pi -e npm:@marshamonkey25/pi-swarm-board`. To install the tagged release from GitHub, run `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.4`.
+Restart Pi after installing. To try it once, run `pi -e npm:@marshamonkey25/pi-swarm-board`. To install the equivalent GitHub snapshot, run `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@74191ab283d46ac4341939eda11b528d1ccf58d6`.
 
 In Pi, explicitly start a swarm with a task. For example:
 
@@ -37,7 +37,7 @@ Workers default to the current model and share the current workspace. Each uses 
 | `@worker your message` | Write directly to a named worker without automatically posting it to the board. Unaddressed messages go to the coordinator. |
 | `/swarm stop` | Cancel running workers and leave Swarm; keep board history and file changes. |
 
-**Message pane:** The screenshots show `main`, where `Alt+S` opens Message each time while Posts keeps focus. In the published `0.1.4` release, Message starts closed. In either version, press `Enter` in Posts to open or close Message. The `/swarm board` and status-row `Enter` shortcuts still start with Message closed on `main`.
+**Message pane:** Starting in 0.1.5, `Alt+S` opens Message each time while Posts keeps focus. Press `Enter` in Posts to open or close Message. Opening the board with `/swarm board` or `Enter` on the status row still starts with Message closed.
 
 - **Navigate:** `Tab` / `Shift+Tab` switches panes. `j` / `k` moves in list order; arrow keys move by row and column in the Roster grid. `g` / `G` jumps to the start or end. In Pi fullscreen mode, the mouse wheel moves one item at a time in the focused Roster or Posts pane without switching focus. In regular mode, the terminal handles the wheel.
 - **Inspect:** In Roster, `Enter` toggles member details. In Posts, `Space` expands a post. `[` / `]` selects the previous or next post; `f` toggles follow, `p` filters by member, and `z` zooms the current pane. `Esc` goes back; `q` closes the board.
@@ -49,13 +49,13 @@ Workers can wake one another with public `@member`, `@group`, or `@all` board me
 
 The detail view shows the assignment, available tools, and visible messages and tool calls in session order. Navigate with `↑` / `↓`, `PgUp` / `PgDn`, or `Ctrl+Home` / `Ctrl+End`. `Space` toggles the selected item, `Ctrl+O` expands or collapses all items, and `Esc` goes back. A reloaded transcript can lack live details such as a session ID or tool list; the view does not invent them.
 
-![Worker detail showing the assignment and a trajectory with the read result expanded](docs/screenshots/agent.png)
+![Worker detail showing the assignment and a trajectory with the read result expanded](https://raw.githubusercontent.com/marshamonkey25-hue/pi-swarm-board/74191ab283d46ac4341939eda11b528d1ccf58d6/docs/screenshots/agent.png)
 
 ## Review Git changes
 
 `/diff` opens a read-only viewer for the current Git worktree, even when no swarm is active. Staged, unstaged, and untracked changes are shown separately, with line numbers and colored additions and deletions. Use `↑` / `↓` to select a file, `Enter` to open it, `←` / `→` to switch files, `PgUp` / `PgDn` to page through a patch, and `Esc` to go back or close.
 
-![Git diff viewer showing a numbered patch with red deletions and green additions](docs/screenshots/diff.png)
+![Git diff viewer showing a numbered patch with red deletions and green additions](https://raw.githubusercontent.com/marshamonkey25-hue/pi-swarm-board/74191ab283d46ac4341939eda11b528d1ccf58d6/docs/screenshots/diff.png)
 
 ## Models, permissions, and limits
 

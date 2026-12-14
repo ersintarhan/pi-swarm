@@ -1,10 +1,10 @@
 # pi-swarm-board
 
-[English](README.md) · 简体中文
+[English](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/README.md) · 简体中文
 
 在 Pi 的当前会话里让多个 worker 并行工作。主对话负责协调；各 worker 使用独立的模型上下文，并在共享看板汇报。无需离开 Pi，就能查看成员的工具调用和 Git 未提交改动。
 
-![Swarm 看板，显示像素蜂、成员名单、近期帖子和已展开的消息窗格](docs/screenshots/board.png)
+![Swarm 看板，显示像素蜂、成员名单、近期帖子和已展开的消息窗格](https://raw.githubusercontent.com/marshamonkey25-hue/pi-swarm-board/74191ab283d46ac4341939eda11b528d1ccf58d6/docs/screenshots/board.png)
 
 灵感来自 [Antigravity CLI 的 Swarm](https://antigravity.google/docs/swarm/)。这是独立开发的 Pi 扩展，不是官方移植，无需安装 Antigravity，也不提供其应用、远程沙箱或云端同步。[在 GitHub 查看截图](https://github.com/marshamonkey25-hue/pi-swarm-board/tree/main/docs/screenshots)。
 
@@ -16,7 +16,7 @@
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-安装后重启 Pi。只想试用一次，可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。也可以从 GitHub 安装已打标签的版本：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.4`。
+安装后重启 Pi。只想试用一次，可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。也可以从 GitHub 安装功能一致的快照：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@74191ab283d46ac4341939eda11b528d1ccf58d6`。
 
 在 Pi 中输入 `/swarm` 和任务，显式启动 Swarm。例如：
 
@@ -37,7 +37,7 @@ worker 默认使用当前模型、共享当前工作目录，各自发起模型�
 | `@成员 消息` | 向指定成员直接发送消息，不自动发到看板。不带收件人的普通消息发给协调者。 |
 | `/swarm stop` | 取消正在运行的 worker 并退出 Swarm；保留看板历史和文件改动。 |
 
-**Message 窗格：** 截图来自 `main`。在 `main` 上，每次按 `Alt+S` 打开看板时，Message 默认展开，焦点仍在 Posts。已发布的 `0.1.4` 默认不展开。两版都可在 Posts 按 `Enter` 展开或收起；`main` 上通过 `/swarm board` 或状态行的 `Enter` 打开时仍默认收起。
+**Message 窗格：** 从 0.1.5 起，每次按 `Alt+S` 打开看板时，Message 默认展开，焦点仍在 Posts。在 Posts 按 `Enter` 可展开或收起 Message；通过 `/swarm board` 或状态行的 `Enter` 打开时仍默认收起。
 
 - **导航：** `Tab` / `Shift+Tab` 切换窗格；`j` / `k` 按列表顺序移动，Roster 网格中的方向键按行列移动；`g` / `G` 跳到首尾。在 Pi fullscreen 模式中，滚轮在当前聚焦的 Roster 或 Posts 逐项移动，不切换焦点；regular 模式由终端处理滚轮。
 - **查看：** 在 Roster 按 `Enter` 展开或收起成员详情；在 Posts 按 `Space` 展开帖子。`[` / `]` 切换前后帖子，`f` 切换跟随，`p` 按成员筛选，`z` 放大当前窗格。`Esc` 返回，`q` 关闭看板。
@@ -49,13 +49,13 @@ worker 默认使用当前模型、共享当前工作目录，各自发起模型�
 
 详情页显示分派任务、可用工具，并按会话顺序列出可见消息和工具调用。用 `↑` / `↓`、`PgUp` / `PgDn` 或 `Ctrl+Home` / `Ctrl+End` 移动；`Space` 展开或折叠选中项，`Ctrl+O` 展开或折叠全部，`Esc` 返回。重载历史后可能没有会话 ID、工具清单等实时信息，界面不会猜测。
 
-![成员详情，显示分派任务和执行轨迹，read 工具的结果已展开](docs/screenshots/agent.png)
+![成员详情，显示分派任务和执行轨迹，read 工具的结果已展开](https://raw.githubusercontent.com/marshamonkey25-hue/pi-swarm-board/74191ab283d46ac4341939eda11b528d1ccf58d6/docs/screenshots/agent.png)
 
 ## 查看 Git 改动
 
 `/diff` 打开当前 Git 工作树的只读查看器，无需启动 Swarm。暂存、未暂存和未跟踪的改动分别显示，补丁带行号，并用颜色标记删除和新增。用 `↑` / `↓` 选文件，`Enter` 打开，`←` / `→` 切换文件，`PgUp` / `PgDn` 翻页，`Esc` 返回或关闭。
 
-![Git 改动查看器，显示带行号的补丁和红色删除行、绿色新增行](docs/screenshots/diff.png)
+![Git 改动查看器，显示带行号的补丁和红色删除行、绿色新增行](https://raw.githubusercontent.com/marshamonkey25-hue/pi-swarm-board/74191ab283d46ac4341939eda11b528d1ccf58d6/docs/screenshots/diff.png)
 
 ## 模型、权限与限制
 
