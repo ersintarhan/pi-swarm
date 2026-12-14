@@ -73,11 +73,11 @@ test("member detail renders recorded metadata and uses AGY navigation and collap
   assert.match(render(), /Trajectory — audit \(4 steps\)/);
   assert.match(render(), /× read\(path: src\/蜂.ts\)/);
   assert.doesNotMatch(render(), /Result preview/);
-  press(end, up, toggle);
+  press(end, up, " ");
   assert.match(render(), /Result preview/);
-  press(down, toggle);
+  press(down, " ");
   assert.doesNotMatch(render(), /Result preview/);
-  press(pgDn, toggle);
+  press(pgDn, " ");
   assert.match(render(), /\n +Visible conclusion/);
   press(pgUp, home);
   assert.match(render(), /\(1–/);
@@ -90,6 +90,33 @@ test("member detail renders recorded metadata and uses AGY navigation and collap
   swarm.agents.clear();
   assert.match(render(), /Loadout not recorded for this session/);
   assert.doesNotMatch(render(), /ID:/);
+});
+
+test("Ctrl+O opens mixed nodes, folds all, and preserves focus within viewport bounds", () => {
+  const view = new AgentDetail(fixture(), theme, "audit", () => {}, () => {}, () => {});
+  const render = (h = 34) => view.render(100, h).join("\n");
+  const press = (key: string, h?: number) => { view.handleInput(key); return render(h); };
+  render();
+  press(end);
+  let screen = press(" ");
+  assert.match(screen, /› ▾ Assistant · Visible conclusion\n +Visible conclusion/);
+  assert.doesNotMatch(screen, /Result preview/);
+  // Collapse after mixed -> all, while focused on a child of the last node.
+  screen = press(toggle);
+  assert.match(screen, /› ▾ Assistant · Visible conclusion\n +Visible conclusion/);
+  assert.match(screen, /Result preview/);
+  assert.match(screen, /▾ Input · Assigned input\n +Assigned input/);
+  screen = press(down, 9);
+  assert.match(screen, /› +Visible conclusion/);
+  screen = press(toggle, 9);
+  assert.match(screen, /› ▸ Assistant · Visible conclusion/);
+  assert.doesNotMatch(screen, /\n +Visible conclusion/);
+  const range = (text: string) => text.match(/\((\d+)–(\d+) of (\d+) lines\)/)?.slice(1).map(Number) ?? [];
+  const [start, endLine, total] = range(screen);
+  assert.ok(start > 1 && start <= endLine && endLine === total);
+  assert.match(press(home, 9), /\(1–/);
+  assert.match(press(toggle, 9), /\(1–/);
+  assert.match(press(end), /› +Visible conclusion/);
 });
 
 test("BoardView opens the same detail from Roster and from an initial selection; pending answers remain available", (t) => {

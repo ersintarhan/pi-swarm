@@ -6,6 +6,8 @@ import {
   isKeyRepeat,
   parseKey,
   truncateToWidth as clip,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
@@ -116,6 +118,7 @@ const taskStage = {
 } as const;
 
 export class BoardView {
+  focused = false;
   pane: Pane = "Posts";
   zoom = false;
   follow = true;
@@ -209,6 +212,15 @@ export class BoardView {
       this.conversation = undefined;
       this.refresh();
     }, this.close);
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (!this.focused || event.type !== "wheel" || !event.wheelDelta || this.conversation) return;
+    const delta = Math.sign(event.wheelDelta);
+    if (this.pane === "Roster") this.moveMember(undefined, delta);
+    else if (this.pane === "Posts") this.movePost(delta);
+    else return;
+    return { handled: true };
   }
 
   handleInput(data: string) {

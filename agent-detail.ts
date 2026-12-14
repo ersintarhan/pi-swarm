@@ -81,6 +81,8 @@ export class AgentDetail {
   private page = 1;
   private lines: { text: string; step?: number }[] = [];
   private expanded = new Set<number>();
+  private expandable: number[] = [];
+  private reanchor?: { step?: number; offset: number };
   private swarm: Swarm;
   private theme: Theme;
   private name: string;
@@ -118,16 +120,24 @@ export class AgentDetail {
       const question = this.question;
       if (question && key !== "n") return this.exit(question);
       question?.answer();
-    } else if (key === "ctrl+o") {
+    } else if (key === "ctrl+o" || key === "space") {
       if (isKeyRepeat(data)) return;
       const step = this.lines[this.line]?.step;
-      if (step !== undefined) {
-        this.line = this.lines.findIndex((row) => row.step === step);
-        if (!this.expanded.delete(step)) {
-          this.expanded.add(step);
-          // Show result text immediately, even if the call occupied the last viewport line.
-          this.start = Math.max(this.start, this.line - Math.max(0, this.page - 2));
-        }
+      if (key === "space") {
+        if (step === undefined) return;
+        this.reanchor = { step, offset: 0 };
+        const opening = !this.expanded.delete(step);
+        if (opening) this.expanded.add(step);
+        this.start = Math.max(this.start, this.line - Math.max(0, this.page - (opening ? 2 : 1)));
+      } else {
+        if (!this.expandable.length) return;
+        this.reanchor ??= {
+          step,
+          offset: step === undefined
+            ? this.lines.slice(0, this.line).filter((row) => row.step === undefined).length
+            : this.line - this.lines.findIndex((row) => row.step === step),
+        };
+        this.expanded = new Set(this.expandable.every((i) => this.expanded.has(i)) ? [] : this.expandable);
       }
     } else if (key === "up" || key === "k") this.line--;
     else if (key === "down" || key === "j") this.line++;
@@ -207,9 +217,9 @@ export class AgentDetail {
       t.fg("mdLink", key) + t.fg("muted", action),
     ).join(t.fg("muted", " · "));
     const motion = width >= 80
-      ? hint(["↑/↓", " scroll"], ["PgUp/PgDn", " page"], ["Ctrl+Home/End", " jump"], ["Ctrl+O", " expand"], ["Esc", " back"])
+      ? hint(["↑/↓", " scroll"], ["PgUp/PgDn", " page"], ["Space", " toggle item"], ["Ctrl+O", " toggle all"], ["Esc", " back"])
       : hint(["↑↓", ""], ["PgUp/PgDn", ""], ["Ctrl+Home/End", ""]);
-    const folds = hint(["Ctrl+O", " expand"], ["Esc", " back"]);
+    const folds = hint(["Ctrl+O", " all"], ["Space", " item"], ["Esc", " back"]);
     const actions = waiting ? hint(["Enter", " answer"], ["n", " skip"]) : "";
     return height >= 9 ? [motion, ...(width < 80 ? [folds] : []), ...(actions ? [actions] : [])]
       : height >= 4 ? [actions || folds] : [];
@@ -229,11 +239,21 @@ export class AgentDetail {
       : (swarm.board.history.get(name) ?? []);
     const streaming = agent?.state.streamingMessage;
     const steps = trajectory(streaming && streaming !== history.at(-1) ? [...history, streaming] : history);
+    this.expandable = steps.flatMap((step, i) => step.expanded ? [i] : []);
     const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
     const title = this.header(height, count, member, id, !!question);
     const keys = this.controls(width, height, !!question);
     const numbered = height >= 9;
     const rows = this.content(width >= 8 ? width - 2 : width, member, tools, steps, count, question);
+    if (this.reanchor) {
+      const { step, offset } = this.reanchor;
+      const matches = rows.flatMap((row, i) => row.step === step ? [i] : []);
+      const line = matches[Math.min(offset, matches.length - 1)] ?? this.line;
+      // Keep the same cursor row where possible when earlier nodes change height.
+      this.start += line - this.line;
+      this.line = line;
+      this.reanchor = undefined;
+    }
     this.lines = rows;
     this.line = Math.min(this.line, rows.length - 1);
     this.page = Math.max(1, height - title.length - keys.length - Number(numbered));

@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { runToolCall } from "@earendil-works/pi-agent-core";
 import { createCodingTools, initTheme, type ExtensionAPI, type ExtensionContext, type Theme, type ThemeStyle } from "@earendil-works/pi-coding-agent";
-import { colorToHex, getCapabilities, setCapabilities, visibleWidth } from "@earendil-works/pi-tui";
+import { colorToHex, getCapabilities, setCapabilities, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { mentions, type BoardEvent } from "../board.ts";
 import { Swarm } from "../swarm.ts";
 import { BoardView, tray } from "../ui.ts";
@@ -456,6 +456,69 @@ test("Roster arrows follow the last rendered grid, while j/k stay linear", (t) =
   move(left, "c");
   move(up, "b");
   move(down, "c");
+});
+
+test("board wheel keeps pane focus and walks the list in either direction", (t) => {
+  const caps = getCapabilities();
+  setCapabilities({ ...caps, images: "kitty" });
+  t.after(() => setCapabilities(caps));
+  const { s } = fixture(t);
+  for (const name of ["a", "b", "c", "d"]) s.board.update({ ...s.member("coordinator"), name });
+  for (let i = 1; i <= 12; i++) s.board.post("coordinator", `Post ${i}`);
+  const theme = {
+    fg: (_: string, text: string) => text,
+    bold: (text: string) => text,
+    style: (text: string) => text,
+  } as unknown as Theme;
+  let width = 104;
+  let height = 17;
+  const view = new BoardView(s, theme, () => height, () => {}, () => {});
+  t.after(() => view.dispose());
+  const render = () => view.render(width);
+  const paneRow = (pane: "Posts" | "Roster") => render().findIndex((line) => line.includes(`${pane} ·`));
+  const wheel = (y: number, wheelDelta: number, type: TuiMouseEvent["type"] = "wheel") =>
+    view.handleMouse({ type, button: "none", x: 10, y, screenX: 10, screenY: y,
+      width, height, shift: false, alt: false, ctrl: false, wheelDelta });
+  const rosterRow = paneRow("Roster");
+  const postRow = paneRow("Posts");
+  assert.equal(wheel(rosterRow, -1), undefined); // board itself not focused
+  view.focused = true;
+  assert.equal(wheel(rosterRow, 1, "click"), undefined);
+  assert.equal(view.follow, true);
+  assert.deepEqual(wheel(rosterRow, -5), { handled: true });
+  assert.equal(view.pane, "Posts");
+  assert.equal(view.follow, false);
+  assert.match(render().join("\n"), /> #11\s/);
+  wheel(rosterRow, 1);
+  wheel(rosterRow, 1);
+  assert.match(render().join("\n"), /> #12\s/);
+  for (let i = 0; i < 12; i++) wheel(rosterRow, -1);
+  assert.match(render().join("\n"), /> #1\s/);
+
+  view.handleInput("\t");
+  const pickedMember = (name: string) => assert.ok(render().some((line) => new RegExp(`> +${name} +`).test(line)));
+  for (const name of ["a", "b", "c", "d", "d"]) {
+    assert.deepEqual(wheel(postRow, 6), { handled: true });
+    assert.equal(view.pane, "Roster");
+    pickedMember(name);
+  }
+  wheel(postRow, -1);
+  pickedMember("c");
+  view.handleInput("\x1b[A"); // spatial up, not linear
+  pickedMember("coordinator ♛");
+  width = 28;
+  height = 10;
+  assert.equal(paneRow("Posts"), -1);
+  wheel(0, 1);
+  assert.ok(render().some((line) => line.startsWith("> 🐝 a ")));
+  view.handleInput("o");
+  assert.equal(wheel(0, 1), undefined);
+  view.handleInput("\x1b");
+  view.handleInput("\t");
+  view.handleInput("\r");
+  view.handleInput("\t");
+  assert.equal(view.pane, "Message");
+  assert.equal(wheel(0, -1), undefined);
 });
 
 test("only working bees flap, and a completed swarm has a green Done row", async (t) => {
