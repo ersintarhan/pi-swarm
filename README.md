@@ -12,7 +12,7 @@
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-也可从 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.1`。安装后重新启动 Pi；仅试用一次可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。若用了工具白名单，需要允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait` 和任务所需的内置工具。
+也可从 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.2`。安装后重新启动 Pi；仅试用一次可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。若用了工具白名单，需要允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait` 和任务所需的内置工具。
 
 在 Pi 输入：
 
@@ -27,7 +27,8 @@ pi install npm:@marshamonkey25/pi-swarm-board
 - `/swarm board`、`Alt+S` 或在空输入框按 `↓` 选中 Swarm 行后回车：打开看板。协调者空闲时 `Alt+X` 隐藏状态行，新帖会让它重新出现。
 - `/agents`：打开成员会话。直接输入 `@verifier 再检查一次边界条件` 只发给该成员，不自动发帖。普通消息发给协调者。成员通过公开的 `@成员`、`@组`、`@all` 协作。
 - `Alt+J`：查看排在最前面的 worker 提问，回车回答、`n` 跳过。也可以用 `@成员 回答内容` 直接回复。
-- `/swarm stop`：停止当前任务，保留看板和已有文件改动。Swarm 只增删自己的四个看板工具，不覆盖运行期间其他工具的启用或停用。重新打开会话会恢复当前分支的记录，不会自动重跑未完成的工具。恢复后，先让协调者查看看板或继续任务，以重新接入当前会话的工具。
+- 任务验收完成后，协调者汇报结果，成员留在同一会话里待命，不调用模型。直接发普通消息即可继续：协调者可唤醒原成员或重新分工，无需再输 `/swarm`。
+- `/swarm stop`：手动退出 Swarm，取消运行中的成员，保留看板和已有文件改动。Swarm 只增删自己的四个看板工具，不覆盖运行期间其他工具的启用或停用。重新打开会话会恢复当前分支的记录，不会自动重跑未完成的工具。恢复后，先让协调者查看看板或继续任务，以重新接入当前会话的工具。
 
 | 看板按键 | 操作 |
 | --- | --- |
@@ -42,7 +43,7 @@ pi install npm:@marshamonkey25/pi-swarm-board
 
 ## 运行边界
 
-- 最多 12 个在队 worker，另有协调者与自动创建的 monitor。成员等待时不轮询模型；全队静默约 3 分钟且没有待回答的问题时，monitor 会检查停滞。模型出错后 worker 暂停，收到提及、私信或切换模型才再尝试。可让协调者永久移除成员。
+- 最多 12 个在队 worker，另有协调者与自动创建的 monitor。成员等待时不轮询模型；任务进行中，全队静默约 3 分钟且没有待回答的问题时，monitor 会检查停滞；任务完成后待命期间不会触发。模型出错后 worker 暂停，收到提及、私信或切换模型才再尝试。可让协调者永久移除成员。
 - 配置 `"defaultTools": ["+codemode"]`、`"codemode": { "mode": "only" }` 时，Pi 保留基础工具，只隐藏直接声明。协调者通过 `codemode` 调用 `tools.swarm(...)`、`tools.read_board({})` 等，结束回复即可等待。worker 是独立的 Agent，直接调用获准的基础工具，复杂操作可用 `bash` 运行代码；不会因此获得主会话的所有扩展工具。
 - worker 通过当前 Pi 会话调用可用的 `read`、`ls`、`find`、`grep`、`bash`、`edit`、`write`，沿用 Pi 的工具限制和 `tool_call` / `tool_result` 钩子。Swarm 不额外审批；若 Pi 未配置权限拦截，命令和写入会直接执行，包括非交互模式。只读成员不能调用 `bash`、`edit`、`write`，普通读取仍限成员工作目录。**工作副本不是安全沙箱**，命令或写入可能影响目录外的内容。
 - Git 副本在临时目录创建独立 worktree 和分支，带入暂存、未暂存和未跟踪文件，不复制被忽略的未跟踪文件。非 Git 目录复制上限 10 万项、4 GiB。先让成员交付并核对实际合并结果再移除；只自动移除干净的 Git 工作树，保留分支、脏副本和普通目录。结束或停止不会自动清理全部副本，可从成员详情查看路径。

@@ -37,7 +37,7 @@ const manageSchema = Type.Object({
   fork: Type.Optional(Type.String({ description: "Copy conversation of this waiting member" })),
   isolated: Type.Optional(Type.Boolean({ description: "Create a separate working copy" })),
   readOnly: Type.Optional(Type.Boolean()),
-  summary: Type.Optional(Type.String({ description: "Final public result, required for finish" })),
+  summary: Type.Optional(Type.String({ description: "Public result of the completed task, required for finish" })),
 });
 type Command = Static<typeof manageSchema>;
 
@@ -93,7 +93,7 @@ export function boardTools(get: () => Swarm, name = "coordinator"): AgentTool<an
     return [
       tool(
         "swarm",
-        "Manage the active swarm. add a worker or count numbered workers; models lists choices; model switches an idle member; kill is permanent; finish after verification.",
+        "Manage the active swarm. add a worker or count numbered workers; models lists choices; model switches an idle member; kill is permanent; finish summarizes verified work and keeps the team on standby.",
         manageSchema,
         (args, signal) => get().manage(args, signal),
       ),
@@ -264,14 +264,13 @@ export class Swarm {
         .join("\n");
     if (action === "finish") {
       if (!args.summary?.trim()) throw new Error("Provide a summary");
-      if (this.board.tasks.some((m) => m.state === "working")) {
+      if (this.hasWorkingWorkers()) {
         this.notifyWhenIdle = true;
         throw new Error("Workers are still working. End your turn; you will be notified when they park.");
       }
       this.board.post("coordinator", args.summary, "done");
-      this.board.record({ type: "finish" });
-      this.stop();
-      return "Done. Give the user the final result now.";
+      this.alerted = true; // An idle team is not stalled after completion.
+      return "Task complete. Give the user the result now; the team remains on standby until follow-up or /swarm stop.";
     }
     if (name === "coordinator") throw new Error("Cannot manage coordinator");
     if (action === "model") {
@@ -356,10 +355,6 @@ export class Swarm {
   post(author: string, message: string, stage?: Stage) {
     if (!this.active) throw new Error("Swarm closed");
     const { post, warnings } = this.board.post(author, message, stage);
-    if (author !== "monitor") {
-      this.alerted = false;
-      this.lastProgress = Date.now();
-    }
     for (const name of post.to) {
       if (name === author || (name === "monitor" && !message.includes("@monitor"))) continue;
       this.wake(this.member(name), { text: formatPost(post) });
@@ -422,10 +417,15 @@ export class Swarm {
       queue.push(wake);
       return;
     }
+    if (m.name !== "monitor") this.alerted = false;
     this.inbox.set(m.name, [wake]);
     const run = this.run(m);
     this.runs.add(run);
     void run.catch((e) => this.ctx.ui.notify(String(e), "error")).finally(() => this.runs.delete(run));
+  }
+
+  private hasWorkingWorkers() {
+    return this.board.roster.some((m) => m.name !== "coordinator" && m.state === "working");
   }
 
   private async run(m: Member) {
@@ -477,7 +477,7 @@ export class Swarm {
         this.lastProgress = Date.now();
         this.board.update(m);
         // A final report can reach the coordinator before its author calls swarm_wait.
-        if (this.notifyWhenIdle && this.board.tasks.every((task) => task.state !== "working")) {
+        if (this.notifyWhenIdle && !this.hasWorkingWorkers()) {
           this.notifyWhenIdle = false;
           this.wake(this.member("coordinator"), {
             text: "Workers have parked. Review the latest results before finishing.",

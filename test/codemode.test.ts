@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import swarmExtension from "../index.ts";
 
-test("codemode-only keeps Pi tools callable during Swarm and respects loadout changes on exit", async (t) => {
+test("codemode-only keeps workers and their tools available after finish until /swarm stop", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-swarm-code-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const faux = fauxProvider();
@@ -38,15 +38,20 @@ test("codemode-only keeps Pi tools callable during Swarm and respects loadout ch
     call("write", { path: "proof", content: "ok" }),
     call("bash", { command: "printf '!' >> proof" }),
     call("swarm_wait"),
+    call("bash", { command: "printf '?' >> proof" }),
+    call("swarm_wait"),
   ];
   const coordinator = [
     call("codemode", { code: 'return await tools.swarm({action:"add",name:"dev",brief:"write proof"})' }),
     fauxAssistantMessage("Started."),
     call("codemode", { code: 'return await tools.swarm({action:"finish",summary:"done"})' }),
     fauxAssistantMessage("Done."),
+    call("codemode", { code: 'return await tools.post_to_board({message:"@dev follow up"})' }),
+    fauxAssistantMessage("Followed up."),
+    fauxAssistantMessage("Normal mode."),
   ];
   const declarations: string[][] = [];
-  faux.setResponses(Array.from({ length: 7 }, () => ({ messages }) => {
+  faux.setResponses(Array.from({ length: 12 }, () => ({ messages }) => {
     const names = getCurrentTools(messages).map((tool) => tool.name);
     if (names.includes("swarm_wait")) return worker.shift()!;
     declarations.push(names);
@@ -58,8 +63,17 @@ test("codemode-only keeps Pi tools callable during Swarm and respects loadout ch
   assert.equal(await readFile(join(cwd, "proof"), "utf8"), "ok!");
   assert.deepEqual(calls, ["codemode", "swarm", "write", "bash"]);
   session.setActiveToolsByName(session.getActiveToolNames().filter((n) => n !== "edit").concat("grep"));
-  await session.reload();
   await session.prompt("finish");
+  await session.waitForIdle();
   assert.equal(calls.at(-1), "swarm");
+  await session.reload();
+  await session.prompt("Follow up on the same file");
+  await session.waitForIdle();
+  assert.equal(await readFile(join(cwd, "proof"), "utf8"), "ok!?");
+  await session.prompt("/swarm stop");
+  await session.reload();
   assert.deepEqual(session.getActiveToolNames(), initial.filter((n) => n !== "edit").concat("grep"));
+  await session.prompt("A normal message");
+  await session.waitForIdle();
+  assert.equal(worker.length + coordinator.length, 0);
 });

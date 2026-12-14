@@ -215,8 +215,17 @@ test("paused workers don't retry, monitor wakes once on a stall", async (t) => {
   assert.equal(calls.length, 3);
   assert.ok(s.agents.has("monitor"));
   await s.manage({ action: "finish", summary: "completed" });
-  assert.equal(s.active, false);
-  assert.throws(() => s.post("check", "late"), /closed/);
+  assert.equal(s.active, true);
+  s.post("coordinator", "Nothing else to do yet.");
+  s.checkStall(Date.now() + 600000);
+  await s.waitForWorkers();
+  assert.equal(calls.length, 3);
+  s.post("coordinator", "@check follow up");
+  await s.waitForWorkers();
+  assert.equal(calls.length, 4);
+  s.checkStall(Date.now() + 200000);
+  await s.waitForWorkers();
+  assert.equal(calls.length, 5);
 });
 
 test("workers use Pi's hooks without Swarm prompts in TUI and headless mode", async (t) => {
@@ -293,7 +302,9 @@ test("board keyboard navigation, nested escape and terminal width", async (t) =>
   }
   h = 36;
   const render = () => view.render(120).join("\n");
-  const press = (...keys: string[]) => keys.forEach((k) => view.handleInput(k));
+  const press = (...keys: string[]) => {
+    for (const key of keys) view.handleInput(key);
+  };
   press("p", "z", "o");
   assert.match(render(), /Agent · @docs/);
   press("\x1b");
