@@ -9,10 +9,10 @@
 实测 Pi 1.10.0（`@earendil-works`）、Node.js 26、Linux。用 Pi 已配置的模型和凭据。运行时依赖由 Pi 提供，无需编译。
 
 ```sh
-pi install npm:pi-swarm-board
+pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-也可从 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.0`。安装后重新启动 Pi；仅试用一次可运行 `pi -e npm:pi-swarm-board`。若用了工具白名单，需要允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait` 和任务所需的内置工具。
+也可从 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.1`。安装后重新启动 Pi；仅试用一次可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。若用了工具白名单，需要允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait` 和任务所需的内置工具。
 
 在 Pi 输入：
 
