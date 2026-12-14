@@ -10,8 +10,8 @@ import {
   type ToolCall,
 } from "@earendil-works/pi-ai";
 import { runToolCall } from "@earendil-works/pi-agent-core";
-import { createCodingTools, initTheme, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { createCodingTools, initTheme, type ExtensionAPI, type ExtensionContext, type Theme, type ThemeStyle } from "@earendil-works/pi-coding-agent";
+import { colorToHex, getCapabilities, setCapabilities, visibleWidth } from "@earendil-works/pi-tui";
 import { mentions, type BoardEvent } from "../board.ts";
 import { Swarm } from "../swarm.ts";
 import { BoardView, tray } from "../ui.ts";
@@ -271,10 +271,21 @@ test("isolated workers give Pi the real paths and shell directory", async (t) =>
 
 test("board keyboard navigation, nested escape and terminal width", async (t) => {
   initTheme("dark", false);
-  const theme = { fg: (_: string, s: string) => s, bold: (s: string) => s } as Theme;
+  const capabilities = getCapabilities();
+  setCapabilities({ ...capabilities, images: null });
+  t.after(() => setCapabilities(capabilities));
+  const theme = {
+    fg: (_: string, s: string) => s,
+    bold: (s: string) => s,
+    style(s: string, { fg }: ThemeStyle) {
+      if (s === "monitor" && typeof fg === "object") assert.equal(colorToHex(fg), "#f1a252");
+      return s;
+    },
+  } as unknown as Theme;
   const { s } = fixture(t);
   await s.manage({ action: "add", name: "docs", brief: "inspect" });
   await s.waitForWorkers();
+  for (const name of ["limiter", "monitor"]) s.board.update({ ...s.member("docs"), name });
   s.board.post("docs", `**你好** 🐝\n\n${"line\n".repeat(30)}`);
   let h = 36,
     closed = false;
@@ -293,30 +304,198 @@ test("board keyboard navigation, nested escape and terminal width", async (t) =>
     [77, 28],
     [51, 24],
     [32, 12],
+    [22, 6],
+    [8, 2],
   ]) {
     h = rows;
     const lines = view.render(w);
     assert.equal(lines.length, h);
     assert.ok([...lines, ...tray(s, theme, w, -1, false)].every((l) => visibleWidth(l) <= w));
-    assert.equal(lines.join("\n").includes("Overview"), h >= 28);
+    assert.doesNotMatch(lines.join("\n"), /^ *Message ·/m);
+    if (w < 54) assert.doesNotMatch(lines.join("\n"), /Overview/);
+    assert.match(lines.join("\n"), new RegExp(`^ *> #${s.board.posts.at(-1)!.id}`, "m"));
   }
   h = 36;
   const render = () => view.render(120).join("\n");
+  assert.match(render(), /🐝 +Swarm board .*\[follow: on\]/);
+  assert.match(render(), /🐝 coordinator +○ waiting[^\n]*\n +🐝 docs +○ waiting/);
   const press = (...keys: string[]) => {
     for (const key of keys) view.handleInput(key);
   };
   press("p", "z", "o");
-  assert.match(render(), /Agent · @docs/);
+  assert.match(render(), /main › docs/);
   press("\x1b");
   assert.equal(view.filter, "docs");
   assert.equal(view.zoom, true);
   assert.doesNotMatch(render(), /Roster/);
-  press("\x1b", "\x1b", "g", "\t", "]");
+  press("\x1b", "\x1b", "g", "\r", "\t", "]");
   assert.match(render(), /Message · #2/);
   press("G", "[", "\x1b", "\r");
   assert.equal(view.showMessage, false);
   press("\x1b[Z", "j", "\r");
   assert.equal(view.details, true);
+  assert.match(render(), /\n +inspect/);
+  assert.match(render(), /^ *Posts ·/m);
+  h = 10;
+  press("G");
+  assert.match(view.render(28).join("\n"), /^> 🐝 monitor /m);
+  press("\t");
+  assert.match(view.render(28).join("\n"), /^Posts ·/m);
   press("q");
   assert.ok(closed);
+});
+
+
+test("Kitty cards wrap by available width while the non-image roster stays single-column", (t) => {
+  const caps = getCapabilities();
+  t.after(() => setCapabilities(caps));
+  const { s } = fixture(t);
+  const leader = s.member("coordinator");
+  for (const name of ["cache-auditor", "data-auditor", "monitor", "verifier", "work-auditor"])
+    s.board.update({ ...leader, name, brief: `Inspect ${name}`, stage: name === "cache-auditor" ? "done" : "waiting" });
+  for (let i = 1; i <= 5; i++) s.board.post("coordinator", `Post ${i}`);
+  let images: typeof caps.images = "kitty";
+  const theme = {
+    fg: (_: string, text: string) => text,
+    bold: (text: string) => text,
+    style(text: string, { fg, underline }: ThemeStyle) {
+      if (text === "monitor" && s.board.members.size === 6) {
+        assert.equal(underline, true);
+        if (images === "kitty") {
+          assert.ok(typeof fg === "object");
+          assert.equal(colorToHex(fg), "#f1a252");
+        } else assert.equal(fg, undefined);
+      }
+      return text;
+    },
+  } as unknown as Theme;
+  const view = new BoardView(s, theme, () => 28, () => {}, () => {});
+  t.after(() => view.dispose());
+  view.handleInput("\t");
+  for (let i = 0; i < 3; i++) view.handleInput("j");
+  for (images of ["kitty", null] as const) {
+    setCapabilities({ ...caps, images });
+    const lines = view.render(120);
+    assert.equal(lines.length, 28);
+    assert.ok(lines.every((line) => visibleWidth(line) <= 120));
+    assert.equal(lines.some((line) => line.includes("\x1b_G")), images === "kitty");
+    const screen = lines.join("\n");
+    assert.match(screen, /Overview · 1 of 4 tasks done[\s\S]*✓ done cache-auditor · Inspect cache-auditor[\s\S]*Roster · 6 members[\s\S]*Posts · 5 total[\s\S]*> #5/);
+    const roster = screen.slice(screen.indexOf("Roster ·"), screen.indexOf("Posts ·"));
+    if (images === "kitty") {
+      assert.match(roster, /coordinator ♛.+cache-auditor.+data-auditor/);
+      assert.match(roster, /> +monitor.+verifier.+work-auditor/);
+      const names = ["coordinator ♛", "cache-auditor", "data-auditor", "monitor", "verifier", "work-auditor"];
+      for (const [width, columns] of [[164, 6], [104, 3], [64, 2]]) {
+        const rows = view.render(width);
+        assert.ok(rows.every((line) => visibleWidth(line) <= width));
+        const rosterHeader = rows.findIndex((line) => line.includes("Roster ·"));
+        assert.notEqual(rosterHeader, -1);
+        for (const [i, name] of names.entries())
+          assert.ok(rows[rosterHeader + 1 + 3 * Math.floor(i / columns)].includes(name), `${name}: ${width} columns`);
+      }
+    } else {
+      const rows = [...roster.matchAll(/🐝 (\S+) +○ waiting/g)].map((match) => match[1]);
+      assert.deepEqual(rows, ["coordinator", "cache-auditor", "data-auditor", "monitor", "verifier", "work-auditor"]);
+      assert.match(roster, /> 🐝 monitor/);
+    }
+  }
+  view.handleInput("g");
+  for (const name of ["cache-auditor", "data-auditor", "verifier", "work-auditor"]) s.board.members.delete(name);
+  assert.doesNotMatch(view.render(120).join("\n"), /Overview/);
+});
+
+test("Roster arrows follow the last rendered grid, while j/k stay linear", (t) => {
+  const caps = getCapabilities();
+  setCapabilities({ ...caps, images: "kitty" });
+  t.after(() => setCapabilities(caps));
+  const { s } = fixture(t);
+  for (const name of ["a", "b", "c", "d"]) s.board.update({ ...s.member("coordinator"), name });
+  let picked = "";
+  const theme = {
+    fg: (_: string, text: string) => text,
+    bold: (text: string) => text,
+    style(text: string, { underline }: ThemeStyle) {
+      if (underline) picked = text.split(" ")[0];
+      return text;
+    },
+  } as unknown as Theme;
+  const view = new BoardView(s, theme, () => 28, () => {}, () => {});
+  t.after(() => view.dispose());
+  let width = 104;
+  const assertSelection = (name: string) => {
+    picked = "";
+    view.render(width);
+    assert.equal(picked, name);
+  };
+  const [up, down, right, left] = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"];
+  const move = (key: string, name: string) => { view.handleInput(key); assertSelection(name); };
+  view.handleInput("\t");
+  assertSelection("coordinator");
+  move(left, "coordinator");
+  move(up, "coordinator");
+  move(right, "a");
+  move(right, "b");
+  move(right, "b");
+  move(down, "d");
+  move(down, "d");
+  move(up, "a");
+  move("j", "b");
+  move("j", "c");
+  move("k", "b");
+  width = 64;
+  assertSelection("b");
+  move(down, "d");
+  width = 28;
+  assertSelection("d");
+  move(up, "c");
+  move(right, "c");
+  setCapabilities({ ...caps, images: null });
+  width = 104;
+  assertSelection("c");
+  move(left, "c");
+  move(up, "b");
+  move(down, "c");
+});
+
+test("only working bees flap, and a completed swarm has a green Done row", async (t) => {
+  const caps = getCapabilities();
+  setCapabilities({ ...caps, images: "kitty" });
+  t.after(() => setCapabilities(caps));
+  const { s } = fixture(t);
+  const coordinator = s.member("coordinator");
+  let now = 720;
+  t.mock.method(Date, "now", () => now);
+  const theme = {
+    fg: (color: string, text: string) => color === "success" && text === "● " ? `\x1b[32m${text}\x1b[39m` : text,
+    bold: (text: string) => text,
+    style: (text: string) => text,
+  } as unknown as Theme;
+  const view = new BoardView(s, theme, () => 25, () => {}, () => {});
+  t.after(() => view.dispose());
+  const sprites = () => view.render(120).filter((line) => line.includes("\x1b_G"));
+  coordinator.state = "working";
+  const first = sprites();
+  assert.equal(first.length, 2);
+  now += 200;
+  assert.notDeepEqual(sprites(), first);
+  s.board.post("coordinator", "Not an explicit finish", "done");
+  assert.doesNotMatch(tray(s, theme, 120, -1, false).join(""), /\x1b\[32m●|\bDone\b/);
+  await s.manage({ action: "finish", summary: "Verified" });
+  const done = sprites();
+  now += 200;
+  assert.deepEqual(sprites(), done);
+  assert.match(tray(s, theme, 120, -1, false).join(""), /\x1b\[32m● \x1b\[39mSwarm\(Investigate 中文 🐝\)  Done · 2 posts · alt\+s board · alt\+x dismiss/);
+  assert.match(tray(s, theme, 36, -1, false).join(""), /Done.*alt\+s/);
+  assert.deepEqual(tray(s, theme, 120, -1, true), []);
+  const restored = new Swarm(s.pi, s.ctx);
+  t.after(() => restored.stop());
+  restored.restore();
+  assert.equal(restored.board.completed, true);
+  assert.equal(restored.active, true);
+  restored.resume();
+  assert.equal(restored.board.completed, false);
+  restored.board.record({ type: "finish" });
+  assert.equal(restored.active, false);
+  assert.deepEqual(tray(restored, theme, 120, -1, false), []);
 });

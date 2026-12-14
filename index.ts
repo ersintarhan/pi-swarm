@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, Editor, Text, isKeyRelease, parseKey, truncateToWidth } from "@earendil-works/pi-tui";
+import type { BoardEvent } from "./board.ts";
 import { openDiff } from "./diff.ts";
 import { Swarm, boardTools, mutations, type Pending } from "./swarm.ts";
 import { BoardView, clean, tray, trayMembers } from "./ui.ts";
@@ -71,7 +72,11 @@ export default function swarmExtension(pi: ExtensionAPI) {
 
   function installTray() {
     const s = swarm;
-    if (s.ctx.mode !== "tui" || !s.board.goal) return;
+    if (s.ctx.mode !== "tui") return;
+    if (!s.active) {
+      s.ctx.ui.setWidget("pi-swarm", undefined);
+      return;
+    }
     s.ctx.ui.setWidget(
       "pi-swarm",
       (tui, theme) => {
@@ -138,7 +143,8 @@ export default function swarmExtension(pi: ExtensionAPI) {
     if (request) await respond(request);
   }
 
-  function changed() {
+  function changed(event?: BoardEvent) {
+    if (event?.type === "resume") dismissedAt = -1;
     if (selection > trayMembers(swarm).length) selection = -1;
     refresh?.();
   }
@@ -152,7 +158,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
     installTray();
     if (ctx.mode !== "tui") return;
     unsubscribe = ctx.ui.onTerminalInput((data) => {
-      if (overlay || dialog || !swarm?.board.goal || isKeyRelease(data)) return;
+      if (overlay || dialog || !swarm?.active || isKeyRelease(data)) return;
       const key = parseKey(data);
       if (selection < 0 && key !== "down") return;
       if (!editorFocused?.()) return;
@@ -224,9 +230,11 @@ export default function swarmExtension(pi: ExtensionAPI) {
         if (!swarm.active) return ctx.ui.notify("No active swarm", "info");
         if (ctx.hasUI && !(await ctx.ui.confirm("Stop swarm?", "Cancel all running workers and keep the board.")))
           return;
-        // Keep the original event so previously finished sessions stay closed on replay.
+        // Preserve the historical stop event so stopped sessions stay closed on replay.
         swarm.board.record({ type: "finish" });
         swarm.stop();
+        clearInterval(tick);
+        ctx.ui.setWidget("pi-swarm", undefined);
         activate(false);
         if (!ctx.isIdle()) ctx.abort();
         refresh?.();
@@ -314,6 +322,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
     if (ctx.model) m.model = `${ctx.model.provider}/${ctx.model.id}`;
     m.level = ctx.thinkingLevel ?? "off";
     m.state = "working";
+    if (swarm.directTurn) swarm.resume();
     swarm.board.update(m);
     const hint =
       ctx.mode === "tui"

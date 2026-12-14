@@ -66,12 +66,19 @@ test("codemode-only keeps workers and their tools available after finish until /
   await session.prompt("finish");
   await session.waitForIdle();
   assert.equal(calls.at(-1), "swarm");
+  const lifecycle = () => session.sessionManager.getBranch()
+    .flatMap((entry) => entry.type === "custom" && entry.customType === "pi-swarm-v1" &&
+      entry.data && typeof entry.data === "object" && "type" in entry.data ? [entry.data.type] : [])
+    .filter((event) => ["start", "complete", "resume", "finish"].includes(String(event)));
+  assert.deepEqual(lifecycle(), ["start", "complete"]);
   await session.reload();
   await session.prompt("Follow up on the same file");
   await session.waitForIdle();
   assert.equal(await readFile(join(cwd, "proof"), "utf8"), "ok!?");
+  assert.deepEqual(lifecycle(), ["start", "complete", "resume"]);
   await session.prompt("/swarm stop");
   await session.reload();
+  assert.deepEqual(lifecycle(), ["start", "complete", "resume", "finish"]);
   assert.deepEqual(session.getActiveToolNames(), initial.filter((n) => n !== "edit").concat("grep"));
   await session.prompt("A normal message");
   await session.waitForIdle();

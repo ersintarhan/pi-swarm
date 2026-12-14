@@ -12,7 +12,7 @@
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-也可从 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.2`。安装后重新启动 Pi；仅试用一次可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。若用了工具白名单，需要允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait` 和任务所需的内置工具。
+也可从 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.3`。安装后重新启动 Pi；仅试用一次可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。若用了工具白名单，需要允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait` 和任务所需的内置工具。
 
 在 Pi 输入：
 
@@ -25,21 +25,21 @@ pi install npm:@marshamonkey25/pi-swarm-board
 ## 交互
 
 - `/swarm board`、`Alt+S` 或在空输入框按 `↓` 选中 Swarm 行后回车：打开看板。协调者空闲时 `Alt+X` 隐藏状态行，新帖会让它重新出现。
-- `/agents`：打开成员会话。直接输入 `@verifier 再检查一次边界条件` 只发给该成员，不自动发帖。普通消息发给协调者。成员通过公开的 `@成员`、`@组`、`@all` 协作。
+- `/agents`，或在 Roster 选中成员后按 `o`：查看成员的 Prompt、Tools 和 Trajectory。用 `↑` / `↓`、`PgUp` / `PgDn` 或 `Ctrl+Home` / `Ctrl+End` 移动，`Ctrl+O` 展开或折叠选中的消息／工具结果，`Esc` 返回。重载后仍可看历史；未记录的会话 ID、工具清单和耗时不作猜测。直接输入 `@verifier 再检查一次边界条件` 只发给该成员，不自动发帖。普通消息发给协调者。成员通过公开的 `@成员`、`@组`、`@all` 协作。
 - `Alt+J`：查看排在最前面的 worker 提问，回车回答、`n` 跳过。也可以用 `@成员 回答内容` 直接回复。
-- 任务验收完成后，协调者汇报结果，成员留在同一会话里待命，不调用模型。直接发普通消息即可继续：协调者可唤醒原成员或重新分工，无需再输 `/swarm`。
+- 任务验收完成后，协调者汇报结果，底部状态行显示绿色 `●` 和 `Done`；成员留在同一会话里待命，不调用模型。直接发普通消息即可继续：协调者可唤醒原成员或重新分工，无需再输 `/swarm`。
 - `/swarm stop`：手动退出 Swarm，取消运行中的成员，保留看板和已有文件改动。Swarm 只增删自己的四个看板工具，不覆盖运行期间其他工具的启用或停用。重新打开会话会恢复当前分支的记录，不会自动重跑未完成的工具。恢复后，先让协调者查看看板或继续任务，以重新接入当前会话的工具。
 
 | 看板按键 | 操作 |
 | --- | --- |
 | Tab / Shift+Tab | 在 Roster、Posts、Message 间切换 |
-| j / k、↓ / ↑、g / G | 移动、滚动、跳到首尾 |
+| j / k、↓ / ↑、g / G | 移动、滚动、跳到首尾；Roster 卡片中方向键按行列移动，j / k 仍按名单顺序移动 |
 | Enter | 显示或隐藏成员详情、消息窗格 |
 | Space、[ / ] | 展开帖子、切换上一篇或下一篇 |
 | f、p、z | 跟随最新帖、按成员或作者过滤、放大当前窗格 |
 | o、Esc、q | 打开成员会话、逐层返回、关闭看板 |
 
-28 行及以上显示 Overview。支持 Kitty 图形协议的终端使用彩色像素蜂；其他终端使用字符图案和 emoji。实际颜色、Markdown 和快捷键受 Pi 主题、其他扩展及终端影响。
+- 支持 Kitty 图形协议且空间充足时，成员以彩色卡片并排显示；其他终端（包括 Foot）和窄窗口使用紧凑单列。空间充足时，Overview 展示已有的 worker 任务及状态。默认显示 Roster 和 Posts；在 Posts 按 `Enter` 显示 Message。支持 Kitty 图形协议的终端显示彩色像素蜂，working 时翅膀上下扇动；其他终端显示静态蜂 emoji。实际配色和字形取决于 Pi 主题和终端。
 
 ## 查看改动
 

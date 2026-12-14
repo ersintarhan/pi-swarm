@@ -136,7 +136,7 @@ export class Swarm {
   directTurn = false;
   visibleReply = false;
   reminded = false;
-  changed = () => {};
+  changed: (event?: BoardEvent) => void = () => {};
   toolContext?: Pick<ExtensionToolContext, "cwd" | "tools" | "executeTool">;
   ctx: ExtensionContext;
   pi: ExtensionAPI;
@@ -147,7 +147,7 @@ export class Swarm {
     this.board.save = (event) => {
       if (this.closed) return;
       pi.appendEntry("pi-swarm-v1", event);
-      this.changed();
+      this.changed(event);
     };
   }
 
@@ -269,6 +269,7 @@ export class Swarm {
         throw new Error("Workers are still working. End your turn; you will be notified when they park.");
       }
       this.board.post("coordinator", args.summary, "done");
+      this.board.record({ type: "complete" });
       this.alerted = true; // An idle team is not stalled after completion.
       return "Task complete. Give the user the result now; the team remains on standby until follow-up or /swarm stop.";
     }
@@ -424,12 +425,17 @@ export class Swarm {
     void run.catch((e) => this.ctx.ui.notify(String(e), "error")).finally(() => this.runs.delete(run));
   }
 
+  resume() {
+    if (this.board.completed) this.board.record({ type: "resume" });
+  }
+
   private hasWorkingWorkers() {
     return this.board.roster.some((m) => m.name !== "coordinator" && m.state === "working");
   }
 
   private async run(m: Member) {
     const queue = this.inbox.get(m.name)!;
+    this.resume();
     m.state = "working";
     m.started = Date.now();
     m.error = undefined;

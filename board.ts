@@ -33,7 +33,7 @@ export type BoardEvent =
   | { type: "post"; post: Post }
   | { type: "history"; name: string; messages: AgentMessage[] }
   | { type: "title"; title: string }
-  | { type: "finish" };
+  | { type: "complete" | "resume" | "finish" };
 
 export function mentions(body: string) {
   const plain = body.replace(/```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)/g, "");
@@ -49,6 +49,7 @@ export class Board {
   title = "";
   goal = "";
   done = false;
+  completed = false;
   members = new Map<string, Member>();
   posts: Post[] = [];
   history = new Map<string, AgentMessage[]>();
@@ -59,7 +60,7 @@ export class Board {
       case "start":
         this.title = event.title;
         this.goal = event.goal;
-        this.done = false;
+        this.done = this.completed = false;
         this.members.clear();
         this.posts = [];
         this.history.clear();
@@ -79,8 +80,15 @@ export class Board {
         this.history.set(event.name, log);
         break;
       }
+      case "complete":
+        this.completed = true;
+        break;
+      case "resume":
+        this.completed = false;
+        break;
       case "finish":
         this.done = true;
+        this.completed = false;
         for (const m of this.roster) {
           if (m.state === "working") m.state = "waiting";
           m.activity = "";
