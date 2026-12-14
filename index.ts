@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, Editor, Text, isKeyRelease, parseKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { openDiff } from "./diff.ts";
 import { Swarm, boardTools, mutations, type Pending } from "./swarm.ts";
 import { BoardView, clean, tray, trayMembers } from "./ui.ts";
 
@@ -252,6 +253,10 @@ export default function swarmExtension(pi: ExtensionAPI) {
         await ctx.waitForIdle();
       }
     },
+  });
+  pi.registerCommand("diff", {
+    description: "Review uncommitted Git changes",
+    handler: (_args, ctx) => openDiff(ctx),
   });
   pi.registerCommand("agents", {
     description: "List swarm workers and inspect their conversations",

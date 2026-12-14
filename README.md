@@ -41,6 +41,12 @@ pi install npm:@marshamonkey25/pi-swarm-board
 
 28 行及以上显示 Overview。支持 Kitty 图形协议的终端使用彩色像素蜂；其他终端使用字符图案和 emoji。实际颜色、Markdown 和快捷键受 Pi 主题、其他扩展及终端影响。
 
+## 查看改动
+
+`/diff` 打开类似 [Antigravity CLI 的 All Changes](https://antigravity.google/docs/cli/commands/diff/) 的只读浏览器，无需启动 Swarm。它列出当前 Git 工作树的未提交改动，分别显示暂存、未暂存和未跟踪文件的补丁。详情按单列显示代码和行号，红绿底色标记删除与新增，跳过的上下文用未改动行数表示。
+
+用 `↑` / `↓` 或 `k` / `j` 选文件，`Enter` 查看；详情中 `←` / `→` 切换文件，`PgUp` / `PgDn` 翻页，`Esc` 返回列表，再按一次退出。
+
 ## 运行边界
 
 - 最多 12 个在队 worker，另有协调者与自动创建的 monitor。成员等待时不轮询模型；任务进行中，全队静默约 3 分钟且没有待回答的问题时，monitor 会检查停滞；任务完成后待命期间不会触发。模型出错后 worker 暂停，收到提及、私信或切换模型才再尝试。可让协调者永久移除成员。
