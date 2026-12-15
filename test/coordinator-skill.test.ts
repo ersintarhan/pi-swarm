@@ -55,6 +55,7 @@ test("the bundled skill is scoped to active coordinator turns and is never disco
     ["start", "complete", "resume", "finish"]);
   assert.equal(prompts.length, 6);
   assert.deepEqual(prompts.map((prompt) => prompt.split(skill).length - 1), [0, 1, 1, 1, 1, 0]);
+  assert.match(prompts[1], /Use the user's language for the swarm title, worker briefs, coordinator board posts, finish summary, and replies/);
   assert.ok(prompts.every((prompt) => !prompt.includes("name: pi-swarm-coordinator")));
   assert.ok(!loader.getSkills().skills.some((entry) => entry.name === "pi-swarm-coordinator"));
 });

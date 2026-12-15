@@ -178,6 +178,7 @@ test("worker requests a coordinator decision on the board and keeps private repl
   assert.equal(worker.stage, "blocked");
   assert.match(s.reports.at(-1)!, /Decide which file/);
   assert.match(s.agents.get("docs")!.state.systemPrompt!, /post the blocker to @coordinator and then call swarm_wait/);
+  assert.match(s.agents.get("docs")!.state.systemPrompt!, /user's language/);
   const count = calls.length;
   s.post("coordinator", "Unaddressed update");
   await s.waitForWorkers();
@@ -258,6 +259,7 @@ test("worker tools are the role allowlist intersected with Pi callable tools", a
   const prompt = s.agents.get("monitor")?.state.systemPrompt;
   assert.ok(prompt);
   assert.match(prompt, /relevant post #ids/);
+  assert.match(prompt, /language of the swarm goal and board posts/);
   assert.doesNotMatch(prompt, /ask_user|Implement missing operations/);
   assert.ok(calls.at(-1)?.messages.some((m) => JSON.stringify(m.content).includes("relevant post #ids")));
   assert.equal(s.board.posts.length, before); // Plain monitor replies are not stall alerts.

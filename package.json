@@ -1,6 +1,6 @@
 {
   "name": "@marshamonkey25/pi-swarm-board",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "type": "module",
   "description": "Antigravity-style Swarm coordination and live board for Pi",
   "license": "MIT",

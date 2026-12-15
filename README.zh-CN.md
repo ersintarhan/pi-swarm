@@ -16,7 +16,7 @@
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.6`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
+安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.7`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
 
 在 Pi 中输入 `/swarm` 和任务，显式启动 Swarm。扩展会为协调者自动加载原创 skill，借鉴 Antigravity 的内置 Swarm 实践：优先安排能解除其他任务依赖的工作、验证合入后的结果，并在任务结束后保持团队待命。该 skill 不会自行启动 Swarm，也不会列在 `/skill:` 下。[与 Antigravity CLI 的对照说明](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/docs/antigravity-swarm.md)。
 
@@ -42,7 +42,7 @@ worker 默认使用当前模型、共享当前工作目录，各自发起模型�
 
 - **导航：** `Tab` / `Shift+Tab` 切换窗格；`j` / `k` 按列表顺序移动，Roster 网格中的方向键按行列移动；`g` / `G` 跳到首尾。在 Pi fullscreen 模式中，滚轮在当前聚焦的 Roster 或 Posts 逐项移动，不切换焦点；regular 模式由终端处理滚轮。
 - **查看：** 在 Roster 按 `Enter` 展开或收起成员详情；在 Posts 按 `Space` 展开帖子。`[` / `]` 切换前后帖子，`f` 切换跟随，`p` 按成员筛选，`z` 放大当前窗格。`Esc` 返回，`q` 关闭看板。
-- **显示：** 支持 Kitty 图形协议时显示像素蜂，工作时蜂会扇翅；空间足够时显示 Roster 卡片。其他终端用静态蜂 emoji，窄窗口使用紧凑名单。
+- **显示：** 支持 Kitty 图形协议时显示像素蜂，工作时蜂会扇翅；空间足够时显示 Roster 卡片。其他终端用静态蜂 emoji，窄窗口使用紧凑名单。任务标题、分派说明与看板帖子会跟随用户的语言，界面标签保持英文。
 
 成员可以在看板上用公开的 `@成员`、`@组` 或 `@all` 唤醒其他成员。需要决策时，worker 在看板上向 `@coordinator` 报告阻塞并等待，由协调者在必要时向用户确认。协调者标记任务完成后，状态行显示 **Done**，团队待命而不轮询模型。发送后续消息可继续使用原团队。重新打开已保存的 Pi 会话会恢复当前分支的历史，不会重跑中断的工具。
 

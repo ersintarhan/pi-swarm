@@ -16,7 +16,7 @@ Tested with Pi 1.10.0 (`@earendil-works`), Node.js 26, and Linux. The extension 
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.6`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
+Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.7`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
 
 In Pi, explicitly start a swarm with a task. `/swarm` automatically loads an original coordination skill adapted from Antigravity’s built-in Swarm practices: prioritize work that unblocks other workers, verify integrated changes, and keep the team on standby. The skill is not listed under `/skill:` and cannot start a swarm by itself. [Comparison with Antigravity CLI](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/docs/antigravity-swarm.md).
 
@@ -42,7 +42,7 @@ Workers default to the current model and share the current workspace. Each uses 
 
 - **Navigate:** `Tab` / `Shift+Tab` switches panes. `j` / `k` moves in list order; arrow keys move by row and column in the Roster grid. `g` / `G` jumps to the start or end. In Pi fullscreen mode, the mouse wheel moves one item at a time in the focused Roster or Posts pane without switching focus. In regular mode, the terminal handles the wheel.
 - **Inspect:** In Roster, `Enter` toggles member details. In Posts, `Space` expands a post. `[` / `]` selects the previous or next post; `f` toggles follow, `p` filters by member, and `z` zooms the current pane. `Esc` goes back; `q` closes the board.
-- **Display:** Kitty graphics support enables pixel bees that flap while working, plus Roster cards when space permits. Other terminals show static bee emoji; narrow views use a compact roster.
+- **Display:** Kitty graphics support enables pixel bees that flap while working, plus Roster cards when space permits. Other terminals show static bee emoji; narrow views use a compact roster. Swarm titles, briefs, and board posts follow the user’s language, while UI labels remain in English.
 
 Workers can wake one another with public `@member`, `@group`, or `@all` board mentions. If a worker needs a decision, it reports the blocker to `@coordinator` on the board and waits; the coordinator asks the user if needed. After the coordinator marks the task complete, the status row shows **Done** and the team waits without polling the model. Send a follow-up to reuse the team. Reopening a saved Pi session restores the current branch’s history without replaying interrupted tools.
 
