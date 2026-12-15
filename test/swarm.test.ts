@@ -10,7 +10,7 @@ import {
   type ToolCall,
 } from "@earendil-works/pi-ai";
 import { runToolCall } from "@earendil-works/pi-agent-core";
-import { createCodingTools, initTheme, type ExtensionAPI, type ExtensionContext, type Theme, type ThemeStyle } from "@earendil-works/pi-coding-agent";
+import { createCodingTools, createReadOnlyTools, initTheme, type ExtensionAPI, type ExtensionContext, type Theme, type ThemeStyle } from "@earendil-works/pi-coding-agent";
 import { colorToHex, getCapabilities, setCapabilities, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { mentions, type BoardEvent } from "../board.ts";
 import { Swarm } from "../swarm.ts";
@@ -100,7 +100,7 @@ test("numbered group wakes once each; killed names stay retired", async (t) => {
   assert.equal(s.agents.has("monitor"), false);
   assert.deepEqual(
     s.agents.get("fix-1")?.state.tools.map((t) => t.name),
-    ["read_board", "post_to_board", "swarm_wait", "ask_user", "read"],
+    ["read_board", "post_to_board", "swarm_wait", "read"],
   );
   assert.deepEqual(mentions("don't @fix @fix-1 `@monitor` '@name' test@example.org we're @fix"), ["fix", "fix-1"]);
   assert.throws(() => s.post("coordinator", "@name"), /placeholder/);
@@ -164,27 +164,33 @@ test("worker post wakes verifier, private reply stays off board; restore spends 
   assert.match(JSON.stringify(calls.at(-1)), /private note/);
 });
 
-test("queued private and board wakeups stay separate; questions block until answered", async (t) => {
-  const { s } = fixture(t, [
-    call("ask_user", { question: "which file?" }),
+test("worker requests a coordinator decision on the board and keeps private replies off it", async (t) => {
+  const { s, calls } = fixture(t, [
+    call("post_to_board", { message: "@coordinator Decide which file owns the change", status: "blocked" }),
     call("swarm_wait"),
     "private answer",
     "public answer",
   ]);
-  Object.assign(s.ctx, { mode: "tui" });
-  const pending = new Promise<void>((resolve) => {
-    s.changed = () => {
-      if (s.pending.length) resolve();
-    };
-  });
   await s.manage({ action: "add", name: "docs", brief: "check docs" });
-  await Promise.race([pending, s.waitForWorkers()]);
-  assert.equal(s.pending[0].text, "which file?");
-  await assert.rejects(s.manage({ action: "finish", summary: "early" }), /still working/);
-  s.wake(s.member("docs"), { private: true, text: "private note" });
-  s.post("coordinator", "@docs report progress");
-  s.pending[0].answer("README.md");
   await s.waitForWorkers();
+  const worker = s.member("docs");
+  assert.equal(worker.state, "waiting");
+  assert.equal(worker.stage, "blocked");
+  assert.match(s.reports.at(-1)!, /Decide which file/);
+  assert.match(s.agents.get("docs")!.state.systemPrompt!, /post the blocker to @coordinator and then call swarm_wait/);
+  const count = calls.length;
+  s.post("coordinator", "Unaddressed update");
+  await s.waitForWorkers();
+  assert.equal(calls.length, count);
+
+  s.wake(worker, { private: true, text: "private note" });
+  const earlyFinish = s.manage({ action: "finish", summary: "early" });
+  s.post("coordinator", "@docs share the public outcome");
+  await assert.rejects(earlyFinish, /still working/);
+  assert.equal(s.board.completed, false);
+  await s.waitForWorkers();
+  assert.ok(s.reports.some((report) => report.includes("Workers have parked")));
+  assert.equal(calls.length, count + 2);
   assert.match(s.board.posts.at(-1)!.body, /public answer/);
   assert.doesNotMatch(JSON.stringify(s.board.posts), /private/);
   assert.match(JSON.stringify(s.board.history.get("docs")), /private answer/);
@@ -228,6 +234,41 @@ test("paused workers don't retry, monitor wakes once on a stall", async (t) => {
   assert.equal(calls.length, 5);
 });
 
+test("worker tools are the role allowlist intersected with Pi callable tools", async (t) => {
+  const { s, calls, nested } = fixture(t, [call("swarm_wait"), call("swarm_wait"), "No unresolved stall."]);
+  const ctx = s.toolContext!;
+  const inspection = createReadOnlyTools(ctx.cwd);
+  const writing = createCodingTools(ctx.cwd).filter((tool) => tool.name !== "read");
+  const other = ["powershell", "mcp_browser", "invoke_subagent", "send_message", "load_skill", "manage_task", "swarm", "ask_user"];
+  s.toolContext = { ...ctx, tools: [...inspection, ...writing, ...other.map((name) => ({ ...inspection[0], name }))] };
+  const names = (name: string) => s.agents.get(name)?.state.tools.map((tool) => tool.name).sort();
+  const boardTools = ["read_board", "post_to_board", "swarm_wait"];
+  const inspectors = ["read", "ls", "find", "grep"];
+  await s.manage({ action: "add", name: "tester", brief: "Run tests without editing" });
+  await s.waitForWorkers();
+  assert.deepEqual(names("tester"), [...boardTools, ...inspectors, "bash", "edit", "write"].sort());
+  await s.manage({ action: "add", name: "reader", brief: "Inspect", readOnly: true });
+  await s.waitForWorkers();
+  assert.deepEqual(names("reader"), [...boardTools, ...inspectors].sort());
+
+  const before = s.board.posts.length;
+  s.checkStall(Date.now() + 200_000);
+  await s.waitForWorkers();
+  assert.deepEqual(names("monitor"), [...boardTools].sort());
+  const prompt = s.agents.get("monitor")?.state.systemPrompt;
+  assert.ok(prompt);
+  assert.match(prompt, /relevant post #ids/);
+  assert.doesNotMatch(prompt, /ask_user|Implement missing operations/);
+  assert.ok(calls.at(-1)?.messages.some((m) => JSON.stringify(m.content).includes("relevant post #ids")));
+  assert.equal(s.board.posts.length, before); // Plain monitor replies are not stall alerts.
+  assert.deepEqual(nested, []);
+
+  s.toolContext = { ...ctx, tools: [inspection[0]] };
+  s.wake(s.member("tester"), { text: "Follow up" });
+  await s.waitForWorkers();
+  assert.deepEqual(names("tester"), [...boardTools, "read"].sort());
+});
+
 test("workers use Pi's hooks without Swarm prompts in TUI and headless mode", async (t) => {
   for (const mode of ["tui", "print"]) {
     const { s, nested } = fixture(t, [
@@ -237,7 +278,6 @@ test("workers use Pi's hooks without Swarm prompts in TUI and headless mode", as
     Object.assign(s.ctx, { mode });
     await s.manage({ action: "add", name: "worker", brief: "inspect" });
     await s.waitForWorkers();
-    assert.equal(s.pending.length, 0);
     assert.deepEqual(nested.map((c) => c.name), ["bash", "edit"]);
     const results = s.board.history.get("worker")!.filter((m) => m.role === "toolResult");
     assert.equal(results[0].isError, false);

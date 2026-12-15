@@ -14,7 +14,7 @@ import {
 import { AgentDetail } from "./agent-detail.ts";
 import { beeColor, beeFrameMs, beeImage } from "./bees.ts";
 import type { Member, Post } from "./board.ts";
-import type { Pending, Swarm } from "./swarm.ts";
+import type { Swarm } from "./swarm.ts";
 
 export const clean = (s: string) => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
 const flat = (s: string) => clean(s).replace(/\s+/g, " ");
@@ -31,15 +31,11 @@ const windowStart = (selected: number, length: number, height: number) =>
   clamp(selected - Math.floor(height / 2), length - height);
 
 export function trayMembers(s: Swarm) {
-  return s.board.roster
-    .filter((m) => m.name !== "coordinator" && m.state === "working")
-    .sort(
-      (a, b) => Number(s.pending.some((p) => p.name === b.name)) - Number(s.pending.some((p) => p.name === a.name)),
-    );
+  return s.board.roster.filter((m) => m.name !== "coordinator" && m.state === "working");
 }
 
 export function tray(s: Swarm, theme: Theme, width: number, selected: number, dismissed: boolean) {
-  const { board: b, pending } = s;
+  const { board: b } = s;
   if (!s.active) return [];
   const muted = (v: string) => theme.fg("muted", v);
   const key = (v: string) => theme.fg("accent", v);
@@ -71,23 +67,14 @@ export function tray(s: Swarm, theme: Theme, width: number, selected: number, di
   const workers = trayMembers(s);
   const start = windowStart(selected - 1, workers.length, 2);
   for (const [i, m] of workers.slice(start, start + 2).entries()) {
-    const request = pending.find((p) => p.name === m.name);
     rows.push(
       dot(i + start + 1) +
         `Agent(worker: Swarm Worker (${m.name}))  ` +
-        (request ? theme.fg("warning", "Waiting for answer") : muted(flat(m.activity))) +
+        muted(flat(m.activity)) +
         muted(` · ${Math.floor((Date.now() - m.started) / 1000)}s`),
     );
   }
   if (workers.length > 2) rows.push(muted(`  ${start ? "↕" : "↓"} ${workers.length - 2} more`));
-  if (pending.length) {
-    const p = pending[0];
-    rows.push(
-      key("  alt+j") +
-        " question" +
-        muted(` · ${pending.length} pending · @${p.name}: ${flat(p.text)}`),
-    );
-  }
   return rows.map((r) => clip(r, width));
 }
 
@@ -135,7 +122,7 @@ export class BoardView {
   private cache?: { post: Post; width: number; lines: readonly string[] };
   private swarm: Swarm;
   private theme: Theme;
-  private close: (request?: Pending) => void;
+  private close: () => void;
   private rows: () => number;
   private refresh: () => void;
   private timer: ReturnType<typeof setInterval>;
@@ -145,7 +132,7 @@ export class BoardView {
     theme: Theme,
     rows: () => number,
     refresh: () => void,
-    close: (request?: Pending) => void,
+    close: () => void,
     conversation?: string,
     showMessage = false,
   ) {
@@ -229,7 +216,7 @@ export class BoardView {
     if (this.conversation) return this.conversation.handleInput(data);
     if (isKeyRelease(data)) return;
     const key = parseKey(data);
-    if (isKeyRepeat(data) && ["n", "enter"].includes(key ?? "")) return;
+    if (isKeyRepeat(data) && key === "enter") return;
     const selected = this.selected;
     const target = this.pane === "Roster" ? this.member : selected?.author;
     const delta = movement[key ?? ""] ?? 0;
@@ -355,7 +342,7 @@ export class BoardView {
     const rule = t.fg("dim", "─".repeat(w));
     const finish = (lines: string[]) => lines.slice(0, h).map((l) => fit(" ".repeat(margin) + fit(l, w), width));
     if (this.conversation) return finish(this.conversation.render(w, h));
-    const { board: b, pending } = this.swarm;
+    const { board: b } = this.swarm;
     const roster = b.roster;
     const posts = this.feed;
     const post = this.selected;
@@ -395,7 +382,7 @@ export class BoardView {
       : ["tab switch", hint, "↑↓ move", "p filter", "o open", "f follow", "z zoom", "esc back"];
     const footer = h < 7 ? [] : [
       rule,
-      (pending.length ? t.fg("warning", `${pending.length} questions · `) : "") + controls
+      controls
         .map((s) => s.replace(/^\S+/, (k) => accent(bold(k))))
         .join(dim(" · ")),
     ];

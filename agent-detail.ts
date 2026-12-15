@@ -2,7 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, isKeyRepeat, parseKey, truncateToWidth as clip, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { BoardEvent, Member } from "./board.ts";
-import type { Pending, Swarm } from "./swarm.ts";
+import type { Swarm } from "./swarm.ts";
 
 const safe = (text: string) => text.replace(/\r\n/g, "\n").replaceAll("\t", "    ")
   .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
@@ -88,7 +88,7 @@ export class AgentDetail {
   private name: string;
   private refresh: () => void;
   private back: () => void;
-  private exit: (request?: Pending) => void;
+  private exit: () => void;
 
   constructor(
     swarm: Swarm,
@@ -96,7 +96,7 @@ export class AgentDetail {
     name: string,
     refresh: () => void,
     back: () => void,
-    exit: (request?: Pending) => void,
+    exit: () => void,
   ) {
     this.swarm = swarm;
     this.theme = theme;
@@ -106,21 +106,12 @@ export class AgentDetail {
     this.exit = exit;
   }
 
-  private get question() {
-    return this.swarm.pending.find((p) => p.name === this.name);
-  }
-
   handleInput(data: string) {
     if (isKeyRelease(data)) return;
     const key = parseKey(data);
     if (key === "escape") return this.back();
     if (key === "q" || key === "ctrl+c") return this.exit();
-    if (key === "n" || key === "enter" || key === "return") {
-      if (isKeyRepeat(data)) return;
-      const question = this.question;
-      if (question && key !== "n") return this.exit(question);
-      question?.answer();
-    } else if (key === "ctrl+o" || key === "space") {
+    if (key === "ctrl+o" || key === "space") {
       if (isKeyRepeat(data)) return;
       const step = this.lines[this.line]?.step;
       if (key === "space") {
@@ -150,7 +141,7 @@ export class AgentDetail {
     this.refresh();
   }
 
-  private header(height: number, count: string, member: Member | undefined, id: string | undefined, waiting: boolean) {
+  private header(height: number, count: string, member: Member | undefined, id: string | undefined) {
     const { swarm, name, theme: t } = this;
     const heading = t.fg("mdLink", t.bold(`main › ${safe(name)}`));
     if (height < 5) return [heading];
@@ -158,7 +149,7 @@ export class AgentDetail {
     const duration = member && elapsed(member.started, state === "working" ? Date.now() : lastRunEnd(swarm, member));
     const dot = state === "working" ? t.fg("warning", "●") : state === "paused" || state === "killed"
       ? t.fg("error", "×") : t.fg("muted", "○");
-    const status = waiting ? "waiting for answer" : state === "working" ? "running" : state ?? "unknown";
+    const status = state === "working" ? "running" : state ?? "unknown";
     const model = member?.model ? t.fg("muted", ` · ${flat(safe(member.model))}`) : "";
     const meta = `${dot} ${status} · ${duration ? `${duration} · ` : ""}${count}${model}`;
     return [heading, meta, ...(id && height >= 8 ? [t.fg("muted", `ID: ${safe(id)}`)] : [])];
@@ -176,7 +167,7 @@ export class AgentDetail {
     return `${lead}${clip(summary, Math.max(0, width - 1 - visibleWidth(lead)), "…")})`;
   }
 
-  private content(bodyWidth: number, member: Member | undefined, tools: string[] | undefined, steps: Step[], count: string, question?: Pending) {
+  private content(bodyWidth: number, member: Member | undefined, tools: string[] | undefined, steps: Step[], count: string) {
     const { theme: t } = this;
     const muted = (text: string) => t.fg("muted", text);
     const rule = t.fg("dim", "─".repeat(Math.min(bodyWidth, 64)));
@@ -191,10 +182,6 @@ export class AgentDetail {
       push("");
       push(t.bold(label));
     };
-    if (question) {
-      section("Question");
-      wrap(safe(question.text));
-    }
     section("Prompt");
     wrap(safe(member?.brief || "No assignment recorded"));
     section("Tools");
@@ -211,7 +198,7 @@ export class AgentDetail {
     return rows;
   }
 
-  private controls(width: number, height: number, waiting: boolean) {
+  private controls(width: number, height: number) {
     const { theme: t } = this;
     const hint = (...parts: [string, string][]) => parts.map(([key, action]) =>
       t.fg("mdLink", key) + t.fg("muted", action),
@@ -220,15 +207,13 @@ export class AgentDetail {
       ? hint(["↑/↓", " scroll"], ["PgUp/PgDn", " page"], ["Space", " toggle item"], ["Ctrl+O", " toggle all"], ["Esc", " back"])
       : hint(["↑↓", ""], ["PgUp/PgDn", ""], ["Ctrl+Home/End", ""]);
     const folds = hint(["Ctrl+O", " all"], ["Space", " item"], ["Esc", " back"]);
-    const actions = waiting ? hint(["Enter", " answer"], ["n", " skip"]) : "";
-    return height >= 9 ? [motion, ...(width < 80 ? [folds] : []), ...(actions ? [actions] : [])]
-      : height >= 4 ? [actions || folds] : [];
+    return height >= 9 ? [motion, ...(width < 80 ? [folds] : [])]
+      : height >= 4 ? [folds] : [];
   }
 
   render(width: number, height: number) {
     const { swarm, name, theme: t } = this;
     const member = swarm.board.members.get(name);
-    const question = this.question;
     const agent = swarm.agents.get(name);
     const main = name === "coordinator";
     const manager = swarm.ctx.sessionManager;
@@ -241,10 +226,10 @@ export class AgentDetail {
     const steps = trajectory(streaming && streaming !== history.at(-1) ? [...history, streaming] : history);
     this.expandable = steps.flatMap((step, i) => step.expanded ? [i] : []);
     const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
-    const title = this.header(height, count, member, id, !!question);
-    const keys = this.controls(width, height, !!question);
+    const title = this.header(height, count, member, id);
+    const keys = this.controls(width, height);
     const numbered = height >= 9;
-    const rows = this.content(width >= 8 ? width - 2 : width, member, tools, steps, count, question);
+    const rows = this.content(width >= 8 ? width - 2 : width, member, tools, steps, count);
     if (this.reanchor) {
       const { step, offset } = this.reanchor;
       const matches = rows.flatMap((row, i) => row.step === step ? [i] : []);

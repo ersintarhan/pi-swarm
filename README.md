@@ -16,9 +16,11 @@ Tested with Pi 1.10.0 (`@earendil-works`), Node.js 26, and Linux. The extension 
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-Restart Pi after installing. To try it once, run `pi -e npm:@marshamonkey25/pi-swarm-board`. To install the equivalent GitHub snapshot, run `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@74191ab283d46ac4341939eda11b528d1ccf58d6`.
+Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.6`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
 
-In Pi, explicitly start a swarm with a task. For example:
+In Pi, explicitly start a swarm with a task. `/swarm` automatically loads an original coordination skill adapted from Antigravity’s built-in Swarm practices: prioritize work that unblocks other workers, verify integrated changes, and keep the team on standby. The skill is not listed under `/skill:` and cannot start a swarm by itself. [Comparison with Antigravity CLI](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/docs/antigravity-swarm.md).
+
+For example:
 
 ```text
 /swarm Ask two read-only workers to inspect startup and configuration loading. Have a verifier check their findings, then summarize the top three improvements with file and line references.
@@ -33,7 +35,6 @@ Workers default to the current model and share the current workspace. Each uses 
 | `/swarm board`, `Alt+S` | Open the board. You can also select the Swarm row with `↓` in an empty editor and press `Enter`. |
 | `Alt+X` | Hide the status row while the coordinator is idle. A new post brings it back. |
 | `/agents`, or `o` on a Roster member | Inspect that worker’s assignment, tool list, and trajectory. |
-| `Alt+J` | Open the next worker question; `Enter` answers, `n` skips. |
 | `@worker your message` | Write directly to a named worker without automatically posting it to the board. Unaddressed messages go to the coordinator. |
 | `/swarm stop` | Cancel running workers and leave Swarm; keep board history and file changes. |
 
@@ -43,7 +44,7 @@ Workers default to the current model and share the current workspace. Each uses 
 - **Inspect:** In Roster, `Enter` toggles member details. In Posts, `Space` expands a post. `[` / `]` selects the previous or next post; `f` toggles follow, `p` filters by member, and `z` zooms the current pane. `Esc` goes back; `q` closes the board.
 - **Display:** Kitty graphics support enables pixel bees that flap while working, plus Roster cards when space permits. Other terminals show static bee emoji; narrow views use a compact roster.
 
-Workers can wake one another with public `@member`, `@group`, or `@all` board mentions. After the coordinator marks the task complete, the status row shows **Done** and the team waits without polling the model. Send a follow-up to reuse the team. Reopening a saved Pi session restores the current branch’s history without replaying interrupted tools.
+Workers can wake one another with public `@member`, `@group`, or `@all` board mentions. If a worker needs a decision, it reports the blocker to `@coordinator` on the board and waits; the coordinator asks the user if needed. After the coordinator marks the task complete, the status row shows **Done** and the team waits without polling the model. Send a follow-up to reuse the team. Reopening a saved Pi session restores the current branch’s history without replaying interrupted tools.
 
 ## Inspect a worker
 
@@ -59,11 +60,12 @@ The detail view shows the assignment, available tools, and visible messages and 
 
 ## Models, permissions, and limits
 
-- **Models and tools.** With a tool allowlist, allow `swarm`, `post_to_board`, `read_board`, `swarm_wait`, and the built-in tools the task needs. Pi’s `codemode`-only mode is supported: the coordinator calls Swarm through `codemode`, while workers use their own allowed tools. Workers do not inherit every extension tool available in the main session.
-- **Permissions.** Workers use permitted Pi built-ins and run through Pi’s tool hooks. Read-only workers cannot use `bash`, `edit`, or `write`, and ordinary file inspection is confined to their workspace. Swarm adds no approval prompts for commands or writes. If Pi does not block them, they can run, including in non-interactive mode. **A separate working copy is not a sandbox.**
+- **Coordinator tools.** With a tool allowlist, allow `swarm`, `post_to_board`, `read_board`, and `swarm_wait`. Pi’s `codemode`-only mode is supported: the coordinator calls Swarm through `codemode`, while workers use their own allowed tools.
+- **Worker tools.** Workers can `read_board`, `post_to_board`, and `swarm_wait`. Their workspace tools come from Pi’s available `read`, `ls`, `find`, `grep`, `bash`, `edit`, and `write` by name, and run through Pi’s tool hooks. Other plugin and MCP tool names are not inherited; if a Pi extension replaces an allowed tool by name, Pi’s replacement applies. Workers cannot message one another privately or delegate further. Read-only workers get just the first four workspace tools. When the user permits it, a verifier who needs to run tests uses the regular worker tools and is instructed not to edit product files. The stall monitor gets just the three board tools, with no user questions or workspace access.
+- **Permissions.** Ordinary file inspection is confined to the worker’s workspace. Swarm adds no approval prompts for commands or writes. If Pi does not block them, they can run, including in non-interactive mode. **A separate working copy is not a sandbox.**
 - **Working copies.** Git copies use temporary worktrees and branches, carrying staged, unstaged, and non-ignored untracked files. Non-Git copies are limited to 100,000 entries and 4 GiB. Verify the handoff before removing a worker. Clean Git worktrees can be removed when the worker is removed; branches, dirty copies, and ordinary directory copies are retained. Completing or stopping a swarm does not clean up all copies.
 - **Privacy.** Board posts and worker conversations are saved in the Pi session. Direct messages are not encrypted or access-isolated. Switching models or explicitly forking a conversation can carry that worker’s history, including private messages. Do not send secrets.
-- **Capacity.** Up to 12 workers can join, in addition to the coordinator and an automatic stall monitor. The monitor can check an unfinished task after about three minutes with no progress if the team is idle and there are no pending questions. A model error pauses a worker instead of automatically retrying. Model context limits and quotas still apply.
+- **Capacity.** Up to 12 workers can join, in addition to the coordinator and an automatic stall monitor. The monitor can check an unfinished task after about three minutes with no progress if the team is idle. A model error pauses a worker instead of automatically retrying. Model context limits and quotas still apply.
 
 ## Development
 

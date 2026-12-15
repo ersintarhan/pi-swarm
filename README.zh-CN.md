@@ -16,9 +16,11 @@
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-安装后重启 Pi。只想试用一次，可运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。也可以从 GitHub 安装功能一致的快照：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@74191ab283d46ac4341939eda11b528d1ccf58d6`。
+安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.6`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
 
-在 Pi 中输入 `/swarm` 和任务，显式启动 Swarm。例如：
+在 Pi 中输入 `/swarm` 和任务，显式启动 Swarm。扩展会为协调者自动加载原创 skill，借鉴 Antigravity 的内置 Swarm 实践：优先安排能解除其他任务依赖的工作、验证合入后的结果，并在任务结束后保持团队待命。该 skill 不会自行启动 Swarm，也不会列在 `/skill:` 下。[与 Antigravity CLI 的对照说明](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/docs/antigravity-swarm.md)。
+
+例如：
 
 ```text
 /swarm 让两个只读 worker 分别检查启动流程和配置加载，请 verifier 复核，再用文件和行号说明最值得改进的三项。
@@ -33,7 +35,6 @@ worker 默认使用当前模型、共享当前工作目录，各自发起模型�
 | `/swarm board`、`Alt+S` | 打开看板。也可以在空输入框按 `↓` 选中 Swarm 状态行，再按 `Enter`。 |
 | `Alt+X` | 协调者空闲时隐藏状态行；有新帖后重新显示。 |
 | `/agents`，或在 Roster 选中成员后按 `o` | 查看该成员的任务、工具清单和执行轨迹。 |
-| `Alt+J` | 打开下一个待回答的 worker 提问；`Enter` 回答，`n` 跳过。 |
 | `@成员 消息` | 向指定成员直接发送消息，不自动发到看板。不带收件人的普通消息发给协调者。 |
 | `/swarm stop` | 取消正在运行的 worker 并退出 Swarm；保留看板历史和文件改动。 |
 
@@ -43,7 +44,7 @@ worker 默认使用当前模型、共享当前工作目录，各自发起模型�
 - **查看：** 在 Roster 按 `Enter` 展开或收起成员详情；在 Posts 按 `Space` 展开帖子。`[` / `]` 切换前后帖子，`f` 切换跟随，`p` 按成员筛选，`z` 放大当前窗格。`Esc` 返回，`q` 关闭看板。
 - **显示：** 支持 Kitty 图形协议时显示像素蜂，工作时蜂会扇翅；空间足够时显示 Roster 卡片。其他终端用静态蜂 emoji，窄窗口使用紧凑名单。
 
-成员可以在看板上用公开的 `@成员`、`@组` 或 `@all` 唤醒其他成员。协调者标记任务完成后，状态行显示 **Done**，团队待命而不轮询模型。发送后续消息可继续使用原团队。重新打开已保存的 Pi 会话会恢复当前分支的历史，不会重跑中断的工具。
+成员可以在看板上用公开的 `@成员`、`@组` 或 `@all` 唤醒其他成员。需要决策时，worker 在看板上向 `@coordinator` 报告阻塞并等待，由协调者在必要时向用户确认。协调者标记任务完成后，状态行显示 **Done**，团队待命而不轮询模型。发送后续消息可继续使用原团队。重新打开已保存的 Pi 会话会恢复当前分支的历史，不会重跑中断的工具。
 
 ## 查看成员
 
@@ -59,11 +60,12 @@ worker 默认使用当前模型、共享当前工作目录，各自发起模型�
 
 ## 模型、权限与限制
 
-- **模型和工具。** 若使用工具白名单，需允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait` 和任务所需的 Pi 内置工具。支持 Pi 的 `codemode`-only 模式：协调者通过 `codemode` 调用 Swarm，worker 使用自身获准的工具，不会继承主会话的所有扩展工具。
-- **权限。** worker 通过 Pi 调用获准的内置工具，并沿用 Pi 的工具钩子。只读 worker 不能调用 `bash`、`edit` 或 `write`，常规文件检查限于其工作目录。Swarm 不为命令或写入额外弹窗审批；如果 Pi 不拦截，操作即可执行，包括非交互模式。**独立工作副本不是安全沙箱。**
+- **协调工具。** 若使用工具白名单，需允许 `swarm`、`post_to_board`、`read_board`、`swarm_wait`。支持 Pi 的 `codemode`-only 模式：协调者通过 `codemode` 调用 Swarm，worker 使用自身获准的工具。
+- **Worker 工具。** Worker 可以调用 `read_board`、`post_to_board`、`swarm_wait`。工作区工具从 Pi 按名称选取：`read`、`ls`、`find`、`grep`、`bash`、`edit`、`write`，调用沿用 Pi 的工具钩子。不继承其他名称的插件或 MCP 工具；若 Pi 扩展以同名工具替换了允许项，则使用 Pi 中的实际实现。Worker 之间不能私信，也不能递归委派。只读 worker 的工作区工具仅限前四项。用户允许的情况下，需要运行测试的 verifier 使用普通 worker 的工具，由任务说明约束其不修改产品文件。停滞监测成员仅有三个看板工具，不能向用户提问，也不能使用工作区工具。
+- **权限。** 常规文件检查限于 worker 的工作目录。Swarm 不为命令或写入额外弹窗审批；如果 Pi 不拦截，操作即可执行，包括非交互模式。**独立工作副本不是安全沙箱。**
 - **工作副本。** Git 副本使用临时工作树和分支，带入暂存、未暂存及未被忽略的未跟踪文件。非 Git 副本上限为 100,000 项、4 GiB。先核对交付再移除成员。移除成员时可清理干净的 Git 工作树；分支、有改动的副本和普通目录副本会保留。完成或停止 Swarm 不会清理所有副本。
 - **隐私。** 看板帖子和成员会话随 Pi 会话保存。私信并不等于加密或访问隔离。切换模型或显式从成员 fork 会话时，可能带入包括私信在内的成员历史。不要发送密钥。
-- **容量。** 最多 12 名 worker，另有协调者和自动创建的 monitor。任务未完成、全队空闲且没有待回答的问题时，约三分钟无进展可触发 monitor 检查。模型报错会暂停该 worker，不自动重试。仍受模型上下文长度和额度限制。
+- **容量。** 最多 12 名 worker，另有协调者和自动创建的 monitor。任务未完成、全队空闲时，约三分钟无进展可触发 monitor 检查。模型报错会暂停该 worker，不自动重试。仍受模型上下文长度和额度限制。
 
 ## 开发验证
 

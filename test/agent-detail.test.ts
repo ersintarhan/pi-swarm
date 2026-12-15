@@ -6,7 +6,7 @@ import { initTheme, type ExtensionAPI, type ExtensionContext, type Theme } from 
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { AgentDetail, trajectory } from "../agent-detail.ts";
 import type { BoardEvent } from "../board.ts";
-import { boardTools, Swarm, type Pending } from "../swarm.ts";
+import { boardTools, Swarm } from "../swarm.ts";
 import { BoardView } from "../ui.ts";
 
 const theme = { fg: (_: string, text: string) => text, bold: (text: string) => text,
@@ -69,7 +69,7 @@ test("member detail renders recorded metadata and uses AGY navigation and collap
   assert.match(render(), /main › audit\n○ waiting · 4s · 4 steps/);
   assert.match(render(), new RegExp(`ID: ${id}`));
   assert.match(render(), /Prompt\n +Inspect the assigned file/);
-  assert.match(render(), /Tools\n +read_board, post_to_board, swarm_wait, ask_user/);
+  assert.match(render(), /Tools\n +read_board, post_to_board, swarm_wait *(?:\n|$)/);
   assert.match(render(), /Trajectory — audit \(4 steps\)/);
   assert.match(render(), /× read\(path: src\/蜂.ts\)/);
   assert.doesNotMatch(render(), /Result preview/);
@@ -119,23 +119,19 @@ test("Ctrl+O opens mixed nodes, folds all, and preserves focus within viewport b
   assert.match(press(end), /› +Visible conclusion/);
 });
 
-test("BoardView opens the same detail from Roster and from an initial selection; pending answers remain available", (t) => {
+test("BoardView opens the same detail from Roster and from an initial selection", (t) => {
   initTheme("dark", false);
   const swarm = fixture();
-  let skipped = false;
-  const question: Pending = { name: "audit", text: "Private question", answer: () => { skipped = true; } };
-  swarm.pending.push(question);
-  let selected: Pending | undefined;
-  const view = new BoardView(swarm, theme, () => 28, () => {}, (p) => { selected = p; }, "audit");
+  let closed = false;
+  const view = new BoardView(swarm, theme, () => 28, () => {}, () => { closed = true; }, "audit");
   t.after(() => view.dispose());
   const render = () => view.render(100).join("\n");
   assert.match(render(), /main › audit/);
-  assert.match(render(), /waiting for answer/);
-  assert.match(render(), /Private question/);
+  assert.match(render(), /Trajectory — audit/);
   view.handleInput("n");
-  assert.ok(skipped);
   view.handleInput("\r");
-  assert.equal(selected, question);
+  assert.equal(closed, false);
+  assert.match(render(), /main › audit/);
   view.handleInput(esc);
   view.handleInput("\t");
   view.handleInput("j");
@@ -143,5 +139,7 @@ test("BoardView opens the same detail from Roster and from an initial selection;
   assert.match(render(), /main › audit/);
   view.handleInput(esc);
   assert.match(render(), /Roster/);
-  assert.doesNotMatch(render(), /Private question/);
+  assert.doesNotMatch(render(), /Trajectory — audit/);
+  view.handleInput("q");
+  assert.equal(closed, true);
 });
