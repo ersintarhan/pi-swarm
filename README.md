@@ -16,7 +16,7 @@ Tested with Pi 1.10.0 (`@earendil-works`), Node.js 26, and Linux. The extension 
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.7`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
+Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.8`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
 
 In Pi, explicitly start a swarm with a task. `/swarm` automatically loads an original coordination skill adapted from Antigravity’s built-in Swarm practices: prioritize work that unblocks other workers, verify integrated changes, and keep the team on standby. The skill is not listed under `/skill:` and cannot start a swarm by itself. [Comparison with Antigravity CLI](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/docs/antigravity-swarm.md).
 

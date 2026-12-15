@@ -386,7 +386,11 @@ export class Swarm {
   }
 
   resume() {
-    if (this.board.completed) this.board.record({ type: "resume" });
+    if (this.board.completed) {
+      this.board.record({ type: "resume" });
+      // A user follow-up re-arms the stall monitor even when no worker wakes.
+      this.alerted = false;
+    }
   }
 
   private hasWorkingWorkers() {

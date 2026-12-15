@@ -233,6 +233,11 @@ test("paused workers don't retry, monitor wakes once on a stall", async (t) => {
   s.checkStall(Date.now() + 200000);
   await s.waitForWorkers();
   assert.equal(calls.length, 5);
+  await s.manage({ action: "finish", summary: "completed again" });
+  s.resume();
+  s.checkStall(Date.now() + 800000);
+  await s.waitForWorkers();
+  assert.equal(calls.length, 6);
 });
 
 test("worker tools are the role allowlist intersected with Pi callable tools", async (t) => {

@@ -16,7 +16,7 @@
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.7`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
+安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.8`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
 
 在 Pi 中输入 `/swarm` 和任务，显式启动 Swarm。扩展会为协调者自动加载原创 skill，借鉴 Antigravity 的内置 Swarm 实践：优先安排能解除其他任务依赖的工作、验证合入后的结果，并在任务结束后保持团队待命。该 skill 不会自行启动 Swarm，也不会列在 `/skill:` 下。[与 Antigravity CLI 的对照说明](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/docs/antigravity-swarm.md)。
 
