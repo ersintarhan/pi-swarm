@@ -12,6 +12,7 @@ export type Member = {
   branch?: string;
   readOnly?: boolean;
   fork?: string;
+  narrator?: boolean;
   state: "working" | "waiting" | "paused" | "killed";
   stage: Stage;
   error?: string;
@@ -26,14 +27,29 @@ export type Post = {
   time: number;
   to: string[];
   stage?: Stage;
+  brief?: boolean;
+  final?: boolean;
 };
+export type SwarmPlan = {
+  goal: { title: string; line: string };
+  tasks: Record<string, string>;
+  threads: { id: string; title: string; goal: string; tasks: string[] }[];
+};
+export type Narration = { running_summary: string; as_of_seq: number };
 export type BoardEvent =
-  | { type: "start"; goal: string; title: string }
+  | { type: "start"; goal: string; title: string; id?: string }
+  | { type: "plan"; plan: SwarmPlan }
+  | { type: "narration"; narration: Narration }
   | { type: "member"; member: Member }
   | { type: "post"; post: Post }
   | { type: "history"; name: string; messages: AgentMessage[] }
   | { type: "title"; title: string }
+  | { type: "dispatch"; state: "pending" | "warned"; goal?: string }
   | { type: "complete" | "resume" | "finish" };
+
+export function observer(name: string) {
+  return name === "monitor" || name === "narrator";
+}
 
 export function mentions(body: string) {
   const plain = body.replace(/```[\s\S]*?```|`[^`\n]*`|"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)/g, "");
@@ -46,10 +62,15 @@ export function formatPost(post: Post) {
 }
 
 export class Board {
+  id?: string;
+  plan?: SwarmPlan;
+  narration?: Narration;
   title = "";
   goal = "";
+  taskAfter = 0;
   done = false;
   completed = false;
+  dispatch: "pending" | "warned" | "assigned" = "pending";
   members = new Map<string, Member>();
   posts: Post[] = [];
   history = new Map<string, AgentMessage[]>();
@@ -57,10 +78,21 @@ export class Board {
 
   apply(event: BoardEvent) {
     switch (event.type) {
+      case "narration":
+        this.narration = event.narration;
+        break;
+      case "plan":
+        this.plan = event.plan;
+        this.narration = undefined;
+        break;
       case "start":
+        this.id = event.id;
+        this.taskAfter = 0;
+        this.plan = this.narration = undefined;
         this.title = event.title;
         this.goal = event.goal;
         this.done = this.completed = false;
+        this.dispatch = "pending";
         this.members.clear();
         this.posts = [];
         this.history.clear();
@@ -71,8 +103,22 @@ export class Board {
       case "member":
         this.members.set(event.member.name, { ...event.member });
         break;
+      case "dispatch":
+        this.dispatch = event.state;
+        if (event.state === "pending") {
+          this.taskAfter = this.posts.length;
+          this.plan = this.narration = undefined;
+          if (event.goal) {
+            this.goal = event.goal;
+            this.title = event.goal.replace(/\s+/g, " ").slice(0, 52);
+          }
+        }
+        break;
       case "post":
         this.posts.push(event.post);
+        // Both new briefs and reuse are coordinator posts to resolved, live recipients.
+        if (!event.post.final && event.post.author === "coordinator" && event.post.to.some((name) => !observer(name) && name !== "coordinator"))
+          this.dispatch = "assigned";
         break;
       case "history": {
         const log = this.history.get(event.name) ?? [];
@@ -114,7 +160,7 @@ export class Board {
   }
 
   get tasks() {
-    return this.roster.filter((m) => !["monitor", "coordinator"].includes(m.name) && m.state !== "killed");
+    return this.roster.filter((m) => m.name !== "coordinator" && !observer(m.name) && m.state !== "killed");
   }
 
   recipients(body: string) {
@@ -134,13 +180,15 @@ export class Board {
     return { to: [...to], warnings };
   }
 
-  post(author: string, body: string, stage?: Stage) {
+  post(author: string, body: string, stage?: Stage, kind?: "brief" | "final") {
+    if (author === "narrator") throw new Error("The narrator cannot post to the board");
     const member = this.members.get(author);
     if (this.done || !member || member.state === "killed") throw new Error("Inactive swarm member");
     body = body.trim();
     if (!body || Buffer.byteLength(body) > 9500) throw new Error("Post must be 1–9500 bytes; split long reports.");
     const { to, warnings } = this.recipients(body);
-    const post = { id: this.posts.length + 1, author, body, time: Date.now(), to, stage };
+    const post: Post = { id: this.posts.length + 1, author, body, time: Date.now(), to, stage };
+    if (kind) post[kind] = true;
     if (stage) {
       member.stage = stage;
       this.update(member);

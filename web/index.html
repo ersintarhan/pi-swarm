@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-density="comfortable" data-swarm-state="idle">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Swarm · Mission Control</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#overview" aria-label="Swarm overview">
+        <svg class="brand-hex" width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <polygon class="brand-shell" points="14,2 24.4,8 24.4,20 14,26 3.6,20 3.6,8" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <polygon class="brand-core" points="14,7.8 19.4,10.9 19.4,17.1 14,20.2 8.6,17.1 8.6,10.9" fill="currentColor"/>
+        </svg>
+        <span class="brand-name">Swarm</span>
+      </a>
+
+      <div class="topbar-status">
+        <span id="connection" class="status-pill offline" role="status">Connecting…</span>
+        <span id="working-indicator" class="working-pill" hidden>
+          <span class="wave-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="working-count">0 working</span>
+        </span>
+        <span id="buffered" class="buffered-badge" hidden>+0</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="cmd-trigger" class="icon-pill" title="Command palette (⌘K / Ctrl+K)" aria-label="Open command palette">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5"/>
+            <path d="M10.5 10.5L14 14" stroke-linecap="round"/>
+          </svg>
+          <span>Search…</span>
+          <kbd>⌘K</kbd>
+        </button>
+        <button type="button" id="pause" class="icon-btn" title="Pause updates (P)" aria-label="Pause updates" disabled>
+          <svg class="icon-pause" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="3" y="2.5" width="3.5" height="11" rx="1"/>
+            <rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>
+          </svg>
+          <svg class="icon-play" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M4 2.5L13.5 8L4 13.5Z"/>
+          </svg>
+        </button>
+        <button type="button" id="theme-toggle" class="icon-btn" title="Toggle theme (T)" aria-label="Switch to light theme">
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="3"/>
+            <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>
+          </svg>
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z"/>
+          </svg>
+        </button>
+        <button type="button" id="help-toggle" class="icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <noscript class="noscript-banner">Enable JavaScript to see this live Swarm Mission Control board.</noscript>
+
+    <section id="overview" class="hero is-standby" aria-label="Mission overview" tabindex="-1">
+      <div class="hero-head">
+        <h1>Overview</h1>
+        <span id="overview-total" role="status"></span>
+        <span id="mission-state" class="mission-pill tone-idle">Standby</span>
+        <div class="hero-meta">
+          <div id="stats" class="inline-stats" aria-label="Mission metrics"></div>
+          <span id="updated-at" class="mono-meta">Waiting for telemetry…</span>
+        </div>
+      </div>
+      <div class="overview-goal">
+        <h2 id="title" dir="auto">Swarm Mission Control</h2>
+        <p id="goal" dir="auto">Connecting to live public swarm projection.</p>
+      </div>
+      <div id="overview-progress" role="group" aria-label="Task progress" hidden></div>
+      <p id="summary" dir="auto" hidden></p>
+    </section>
+
+    <section id="attention" class="attention-strip" aria-label="Attention items" hidden>
+      <details id="attention-details" open>
+        <summary class="attention-summary">
+          <span class="attention-dot" aria-hidden="true"></span>
+          <span id="attention-label" class="attention-label">0 items need attention</span>
+          <span id="attention-counts" class="attention-counts mono-meta"></span>
+        </summary>
+        <div id="alerts" class="alerts-list"></div>
+      </details>
+    </section>
+
+    <div class="workspace" id="grid" hidden>
+      <section class="primary-pane" aria-label="Mission workspace">
+        <div class="pane-header">
+          <div class="tab-list" role="tablist" aria-label="Workspace views">
+            <button type="button" id="tab-feed" class="tab" role="tab" data-tab="feed" aria-selected="true" aria-controls="panel-feed">
+              Activity <span class="tab-count" id="count-feed">0</span>
+            </button>
+            <button type="button" id="tab-tasks" class="tab" role="tab" data-tab="tasks" aria-selected="false" aria-controls="panel-tasks">
+              Workstreams <span class="tab-count" id="count-tasks">0</span>
+            </button>
+            <button type="button" id="tab-media" class="tab" role="tab" data-tab="media" aria-selected="false" aria-controls="panel-media">
+              Media <span class="tab-count" id="count-media">0</span>
+            </button>
+          </div>
+
+          <div class="pane-actions">
+            <div id="feed-actions" class="action-group">
+              <button type="button" id="filter-toggle" class="mini-btn" aria-expanded="false" aria-controls="feed-filters" title="Toggle feed filters">Filter</button>
+              <button type="button" id="sort-toggle" class="mini-btn" title="Toggle sort order (S)">Newest</button>
+              <button type="button" id="density-toggle" class="mini-btn" title="Toggle feed density (D)">Comfortable</button>
+            </div>
+            <div id="task-filters" class="chip-group" role="group" aria-label="Filter workstreams by state" hidden>
+              <button type="button" class="chip" data-state="all" aria-pressed="true">All</button>
+              <button type="button" class="chip" data-state="active" aria-pressed="false">Active</button>
+              <button type="button" class="chip" data-state="attention" aria-pressed="false">Attention</button>
+              <button type="button" class="chip" data-state="done" aria-pressed="false">Done</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="panel-feed" class="tab-panel" role="tabpanel" aria-labelledby="tab-feed">
+          <div class="search-row">
+            <div class="search-wrap">
+              <input type="search" id="search" placeholder="Search posts, @member, #seq…" aria-label="Search posts" autocomplete="off">
+              <button type="button" id="search-clear" class="icon-btn" aria-label="Clear search" hidden>×</button>
+              <kbd>/</kbd>
+            </div>
+          </div>
+          <div id="feed-filters" class="filter-drawer" hidden>
+            <select id="filter" aria-label="Filter posts by or mentioning member">
+              <option value="">All members</option>
+            </select>
+            <div id="stage-filters" class="chip-group" role="group" aria-label="Filter feed by stage">
+              <button type="button" class="chip" data-stage="all" aria-pressed="true">All</button>
+              <button type="button" class="chip" data-stage="working" aria-pressed="false">working</button>
+              <button type="button" class="chip" data-stage="review" aria-pressed="false">review</button>
+              <button type="button" class="chip" data-stage="blocked" aria-pressed="false">blocked</button>
+              <button type="button" class="chip" data-stage="done" aria-pressed="false">done</button>
+              <button type="button" class="chip" data-stage="failed" aria-pressed="false">failed</button>
+              <button type="button" class="chip" data-stage="brief" aria-pressed="false">brief</button>
+            </div>
+          </div>
+          <div id="active-filter" class="active-filter" hidden></div>
+          <div class="feed-stage">
+            <button type="button" id="new-posts-pill" class="floating-pill" hidden>↓ 0 new posts</button>
+            <div id="posts" class="posts-list" role="region" aria-label="Public posts feed" tabindex="0"></div>
+          </div>
+        </div>
+
+        <div id="panel-tasks" class="tab-panel" role="tabpanel" aria-labelledby="tab-tasks" hidden>
+          <div id="groups" class="groups-list"></div>
+        </div>
+
+        <div id="panel-media" class="tab-panel" role="tabpanel" aria-labelledby="tab-media" hidden>
+          <div id="reel" class="media-grid"></div>
+        </div>
+      </section>
+
+      <aside class="swarm-pane" aria-label="Live swarm status">
+        <section id="graph" class="swarm-stage" aria-label="Live swarm topology">
+          <div class="stage-head">
+            <h2>Live Swarm</h2>
+            <span id="graph-meta" class="mono-meta">0 links</span>
+          </div>
+          <div id="network" class="network-canvas">
+            <div class="stage-sweep" aria-hidden="true"></div>
+          </div>
+          <details id="edges-details" hidden>
+            <summary>Connections</summary>
+            <ul id="edges" class="edges-list"></ul>
+          </details>
+        </section>
+
+        <section id="team" class="roster-pane" aria-label="Swarm roster">
+          <div class="stage-head">
+            <h2>Team</h2>
+            <span id="team-count" class="mono-meta">0</span>
+          </div>
+          <div id="members" class="members-list"></div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <div id="inspector-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="inspector" class="drawer" role="dialog" aria-modal="true" aria-labelledby="inspector-name" hidden>
+    <div class="drawer-head">
+      <span id="inspector-avatar" class="avatar avatar-hub" aria-hidden="true">?</span>
+      <div class="drawer-title-group">
+        <h2 id="inspector-name" dir="auto">Agent</h2>
+        <span id="inspector-role">Public telemetry</span>
+      </div>
+      <button type="button" id="inspector-close" class="icon-btn" aria-label="Close inspector">×</button>
+    </div>
+    <div class="drawer-body">
+      <section id="inspector-status" class="inspector-section" aria-label="Status"></section>
+      <section id="inspector-workstreams" class="inspector-section" aria-label="Owned workstreams"></section>
+      <section id="inspector-attention" class="inspector-section" aria-label="Open attention items"></section>
+      <section id="inspector-links" class="inspector-section" aria-label="Mention links"></section>
+      <section id="inspector-posts" class="inspector-section" aria-label="Recent public posts"></section>
+    </div>
+    <div class="drawer-foot">
+      <button type="button" id="inspector-filter" class="primary-btn">Filter feed</button>
+    </div>
+  </aside>
+
+  <dialog id="group-dialog" aria-labelledby="group-title">
+    <div class="modal-head">
+      <h2 id="group-title" dir="auto"></h2>
+      <span id="group-total" class="thread-meta" role="status"></span>
+      <button type="button" id="group-close" class="icon-btn" aria-label="Close group details" autofocus>×</button>
+    </div>
+    <div id="group-tasks" role="region" aria-label="Group tasks" tabindex="0"></div>
+  </dialog>
+
+  <dialog id="palette" class="modal-palette" aria-label="Command palette">
+    <div class="palette-head">
+      <input type="search" id="palette-input" placeholder="Search members, workstreams, posts, or actions…" aria-label="Command palette search" autocomplete="off">
+      <kbd>Esc</kbd>
+    </div>
+    <div id="palette-list" class="palette-list" role="listbox" aria-label="Command palette results"></div>
+    <div class="palette-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+      <span><kbd>↵</kbd> Select</span>
+      <span><kbd>Esc</kbd> Close</span>
+    </div>
+  </dialog>
+
+  <dialog id="shortcuts" class="modal-shortcuts" aria-label="Keyboard shortcuts">
+    <div class="modal-head">
+      <h2>Keyboard Shortcuts</h2>
+      <button type="button" id="shortcuts-close" class="icon-btn" aria-label="Close shortcuts">×</button>
+    </div>
+    <dl class="shortcuts-grid">
+      <dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Switch Activity / Workstreams / Media tabs</dd>
+      <dt><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd></dt><dd>Open command palette</dd>
+      <dt><kbd>/</kbd></dt><dd>Focus feed search</dd>
+      <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous post in feed</dd>
+      <dt><kbd>p</kbd></dt><dd>Pause or resume live updates</dd>
+      <dt><kbd>t</kbd></dt><dd>Toggle dark / light theme</dd>
+      <dt><kbd>d</kbd></dt><dd>Toggle comfortable / compact density</dd>
+      <dt><kbd>s</kbd></dt><dd>Toggle newest / oldest feed sort</dd>
+      <dt><kbd>?</kbd></dt><dd>Show keyboard shortcuts</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close drawer, modal, or clear search</dd>
+      <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Previous / next capture in lightbox</dd>
+    </dl>
+  </dialog>
+
+  <dialog id="lightbox" class="modal-lightbox" aria-label="Media viewer">
+    <div class="lightbox-bar">
+      <button type="button" id="prev" aria-label="Previous screenshot">←</button>
+      <span id="position"></span>
+      <button type="button" id="next" aria-label="Next screenshot">→</button>
+      <button type="button" id="lightbox-post" class="mini-btn" title="Jump to source post">Post</button>
+      <button type="button" id="zoom" class="mini-btn">Zoom in</button>
+      <button type="button" id="close" class="icon-btn" aria-label="Close viewer" autofocus>×</button>
+    </div>
+    <div id="preview" tabindex="0" role="region" aria-label="Screenshot"></div>
+    <p id="caption" aria-live="polite"></p>
+    <div id="lightbox-strip" class="lightbox-strip" aria-label="Media thumbnails"></div>
+  </dialog>
+</body>
+</html>

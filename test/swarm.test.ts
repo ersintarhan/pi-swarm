@@ -16,13 +16,14 @@ import { mentions, type BoardEvent } from "../board.ts";
 import { Swarm } from "../swarm.ts";
 import { BoardView, tray } from "../ui.ts";
 
-function fixture(t: TestContext, replies: (ToolCall | string | Error)[] = []) {
+function fixture(t: TestContext, replies: (ToolCall | string | Error)[] = [], extraTools?: unknown) {
   const saved: BoardEvent[] = [];
   let assistantMessage: AssistantMessage;
   const calls: Context[] = [];
   const model = { provider: "mock", id: "one", api: "openai-completions" } as const;
   const pi = {
     getActiveTools: () => ["read", "write", "bash"],
+    getSettings: () => extraTools === undefined ? {} : { swarm: { extraTools } },
     appendEntry: (_: string, event: BoardEvent) => saved.push(event),
     appendUsage() {},
   } as unknown as ExtensionAPI;
@@ -164,6 +165,95 @@ test("worker post wakes verifier, private reply stays off board; restore spends 
   assert.match(JSON.stringify(calls.at(-1)), /private note/);
 });
 
+async function reportingWorker(t: TestContext, next: ToolCall | string | Error = call("swarm_wait")) {
+  const { s } = fixture(t, [call("post_to_board", { message: "@coordinator verified", status: "done" }), next]);
+  let report!: () => void, release!: () => void;
+  const reported = new Promise<void>((resolve) => (report = resolve));
+  const park = new Promise<void>((resolve) => (release = resolve));
+  await s.manage({ action: "add", name: "dev", brief: "inspect" });
+  s.agents.get("dev")!.subscribe(async (event) => {
+    if (event.type === "tool_execution_end" && event.toolName === "post_to_board") {
+      report();
+      await park;
+    }
+  });
+  await reported;
+  assert.equal(s.member("dev").state, "working");
+  assert.equal(s.board.posts.at(-1)?.stage, "done");
+  return { s, release };
+}
+
+test("finish waits for a worker parking after its done report, then shows Done", async (t) => {
+  const { s, release } = await reportingWorker(t);
+  const finish = s.manage({ action: "finish", summary: "Verified" });
+  assert.equal(s.board.completed, false);
+  release();
+  await s.waitForWorkers();
+  assert.match(await finish, /Task complete/);
+  assert.equal(s.member("dev").state, "waiting");
+  const theme = { fg: (_: string, text: string) => text } as Theme;
+  assert.match(tray(s, theme, 120, -1, false)[0], /\bDone\b/);
+  assert.equal(s.reports.length, 1); // No redundant park notification.
+});
+
+test("repeated finish while parking or on standby records one completion", async (t) => {
+  const { s, release } = await reportingWorker(t);
+  let completions = 0;
+  s.changed = (event) => { if (event?.type === "complete") completions++; };
+  const finish = () => s.manage({ action: "finish", summary: "Verified" });
+  const pending = [finish(), finish()];
+  release();
+  await s.waitForWorkers();
+  for (const result of await Promise.all([...pending, finish()])) assert.match(result, /Task complete/);
+  assert.equal(completions, 1);
+  assert.equal(s.board.posts.filter((post) => post.body === "Verified").length, 1);
+});
+
+test("finish times out without completing later; park notifies the coordinator to retry", async (t) => {
+  const { s, release } = await reportingWorker(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const finish = s.manage({ action: "finish", summary: "Too soon" });
+  t.mock.timers.tick(3000);
+  await assert.rejects(finish, /still working.*retry finish/);
+  release();
+  await s.waitForWorkers();
+  assert.equal(s.board.completed, false);
+  assert.match(s.reports.at(-1)!, /Workers have parked.*retry finish/);
+  await s.manage({ action: "finish", summary: "Verified" });
+  assert.equal(s.board.completed, true);
+});
+
+test("finish cannot reuse a done report after another wake", async (t) => {
+  const { s, release } = await reportingWorker(t);
+  release();
+  await s.waitForWorkers();
+  assert.equal(s.board.completed, false);
+  s.wake(s.member("dev"), { text: "follow up" });
+  await assert.rejects(s.manage({ action: "finish", summary: "Stale" }), /still working/);
+  await s.waitForWorkers();
+  assert.equal(s.board.completed, false);
+});
+
+for (const change of ["new post", "new work", "user input", "another tool", "failure", "cancel", "stop"]) {
+  test(`finish while parking rejects on ${change}`, async (t) => {
+    const next = change === "another tool" ? call("read_board") : change === "failure" ? new Error("quota") : "";
+    const { s, release } = await reportingWorker(t, next);
+    const controller = new AbortController();
+    const finish = s.manage({ action: "finish", summary: "Stale" }, controller.signal);
+    if (change === "new post") s.post("coordinator", "Update");
+    if (change === "new work") s.wake(s.member("dev"), { text: "follow up" });
+    if (change === "user input") s.beginTurn(true);
+    if (change === "cancel") controller.abort();
+    if (change === "stop") s.stop();
+    if (change === "cancel" || change === "stop") await assert.rejects(finish, /abort/i);
+    release();
+    await s.waitForWorkers();
+    await assert.rejects(finish, /changed|abort/i);
+    assert.equal(s.board.completed, false);
+    assert.ok(!s.board.posts.some((post) => post.body === "Stale"));
+  });
+}
+
 test("worker requests a coordinator decision on the board and keeps private replies off it", async (t) => {
   const { s, calls } = fixture(t, [
     call("post_to_board", { message: "@coordinator Decide which file owns the change", status: "blocked" }),
@@ -211,7 +301,9 @@ test("paused workers don't retry, monitor wakes once on a stall", async (t) => {
   await s.manage({ action: "add", name: "check", brief: "inspect" });
   await s.waitForWorkers();
   assert.equal(s.member("check").state, "paused");
-  assert.match(s.reports[0], /quota/);
+  assert.match(s.member("check").error!, /quota/);
+  assert.match(s.reports[0], /@coordinator Paused/);
+  assert.doesNotMatch(JSON.stringify([s.status(), s.board.posts, s.overview(), s.board.history.get("check")]), /quota/);
   assert.equal(calls.length, 1);
   s.post("coordinator", "@check resume");
   await s.waitForWorkers();
@@ -223,11 +315,14 @@ test("paused workers don't retry, monitor wakes once on a stall", async (t) => {
   assert.ok(s.agents.has("monitor"));
   await s.manage({ action: "finish", summary: "completed" });
   assert.equal(s.active, true);
+  s.beginTurn(true);
+  assert.equal(s.board.completed, true);
   s.post("coordinator", "Nothing else to do yet.");
   s.checkStall(Date.now() + 600000);
   await s.waitForWorkers();
   assert.equal(calls.length, 3);
   s.post("coordinator", "@check follow up");
+  assert.equal(s.board.completed, false);
   await s.waitForWorkers();
   assert.equal(calls.length, 4);
   s.checkStall(Date.now() + 200000);
@@ -238,6 +333,22 @@ test("paused workers don't retry, monitor wakes once on a stall", async (t) => {
   s.checkStall(Date.now() + 800000);
   await s.waitForWorkers();
   assert.equal(calls.length, 6);
+});
+
+test("private failures never publish provider errors, trigger narration, or expose them via status", async (t) => {
+  const { s, calls } = fixture(t, ["", "", new Error("provider echoed PRIVATE")]);
+  await s.manage({ action: "add", name: "dev", brief: "inspect" });
+  await s.waitForWorkers();
+  await s.manage({ action: "add", name: "narrator" });
+  await s.waitForWorkers();
+  const before = s.board.posts.length;
+  s.wake(s.member("dev"), { private: true, text: "PRIVATE" });
+  await s.waitForWorkers();
+  assert.equal(s.member("dev").state, "paused");
+  assert.match(s.member("dev").error!, /PRIVATE/);
+  assert.equal(calls.length, 3);
+  assert.equal(s.board.posts.length, before);
+  assert.doesNotMatch(JSON.stringify([s.status(), s.board.posts, s.overview()]), /PRIVATE/);
 });
 
 test("worker tools are the role allowlist intersected with Pi callable tools", async (t) => {
@@ -276,6 +387,36 @@ test("worker tools are the role allowlist intersected with Pi callable tools", a
   assert.deepEqual(names("tester"), [...boardTools, "read"].sort());
 });
 
+test("swarm.extraTools appends callable plugins to every role without expanding built-in access", async (t) => {
+  const shared = ["read_board", "post_to_board", "swarm_wait"];
+  const narration = ["read_board", "read_overview", "publish_overview", "swarm_wait"];
+  const reserved = [...shared, ...narration, "swarm", "invoke_subagent", "send_message", "ask_user", "powershell", "codemode"];
+  const extras = [" lookup ", "lookup", "missing", "search", "", null, 42, "read", "bash", "edit", "write", ...reserved];
+  const { s } = fixture(t, [], extras);
+  const ctx = s.toolContext!;
+  const plugins = ["search", "other", "lookup", ...reserved].map((name) => ({ ...ctx.tools[0], name }));
+  s.toolContext = { ...ctx, tools: [...plugins, ...ctx.tools] };
+  const names = (name: string) => s.agents.get(name)?.state.tools.map((tool) => tool.name);
+  await s.manage({ action: "add", name: "dev", count: 2, brief: "Check" });
+  await s.waitForWorkers();
+  for (const name of ["dev-1", "dev-2"])
+    assert.deepEqual(names(name), [...shared, ...ctx.tools.map((tool) => tool.name), "lookup", "search"]);
+  await s.manage({ action: "add", name: "audit", readOnly: true, fork: "dev-1", brief: "Review" });
+  await s.waitForWorkers();
+  assert.deepEqual(names("audit"), [...shared, "read", "lookup", "search"]);
+  s.checkStall(Date.now() + 200_000);
+  await s.waitForWorkers();
+  assert.deepEqual(names("monitor"), [...shared, "lookup", "search"]);
+  await s.manage({ action: "add", name: "narrator" });
+  await s.waitForWorkers();
+  assert.deepEqual(names("narrator"), [...narration, "lookup", "search"]);
+
+  s.toolContext = ctx;
+  s.wake(s.member("audit"), { private: true, text: "Review again" });
+  await s.waitForWorkers();
+  assert.deepEqual(names("audit"), [...shared, "read"]);
+});
+
 test("workers use Pi's hooks without Swarm prompts in TUI and headless mode", async (t) => {
   for (const mode of ["tui", "print"]) {
     const { s, nested } = fixture(t, [
@@ -302,7 +443,18 @@ test("isolated workers give Pi the real paths and shell directory", async (t) =>
     call("write", { path: "out.txt", content: "copy" }),
     call("bash", { command: "pwd" }),
     call("read", { path: "@out.txt" }),
-  ]);
+    call("lookup", { path: "remote/key" }),
+  ], ["lookup"]);
+  const ctx = s.toolContext!;
+  let pluginInput: unknown;
+  s.toolContext = {
+    ...ctx, tools: [...ctx.tools, { ...ctx.tools[0], name: "lookup" }],
+    async executeTool(name, args, options) {
+      if (name !== "lookup") return ctx.executeTool(name, args, options);
+      pluginInput = args;
+      return { toolCall: call(name, args ?? {}), result: { content: [], details: {} }, isError: false };
+    },
+  };
   await s.manage({ action: "add", name: "worker", brief: "inspect" });
   await s.waitForWorkers();
   const worker = s.member("worker");
@@ -311,6 +463,7 @@ test("isolated workers give Pi the real paths and shell directory", async (t) =>
   await s.waitForWorkers();
   assert.equal(nested[0].arguments.path, join(cwd, "out.txt"));
   assert.equal(nested[2].arguments.path, join(cwd, "out.txt"));
+  assert.deepEqual(pluginInput, { path: "remote/key" });
   assert.equal(await readFile(join(cwd, "out.txt"), "utf8"), "copy");
   const output = s.board.history.get("worker")!.find((m) => m.role === "toolResult" && m.toolName === "bash");
   assert.ok(output?.role === "toolResult" && JSON.stringify(output.content).includes(cwd));
@@ -434,8 +587,9 @@ test("Kitty cards wrap by available width while the non-image roster stays singl
   const { s } = fixture(t);
   const leader = s.member("coordinator");
   for (const name of ["cache-auditor", "data-auditor", "monitor", "verifier", "work-auditor"])
-    s.board.update({ ...leader, name, brief: `Inspect ${name}`, stage: name === "cache-auditor" ? "done" : "waiting" });
-  for (let i = 1; i <= 5; i++) s.board.post("coordinator", `Post ${i}`);
+    s.board.update({ ...leader, name, brief: `Inspect ${name}`, stage: "waiting" });
+  s.board.post("cache-auditor", "Post 1", "done");
+  for (let i = 2; i <= 5; i++) s.board.post("coordinator", `Post ${i}`);
   let images: typeof caps.images = "kitty";
   const theme = {
     fg: (_: string, text: string) => text,
@@ -462,7 +616,7 @@ test("Kitty cards wrap by available width while the non-image roster stays singl
     assert.ok(lines.every((line) => visibleWidth(line) <= 120));
     assert.equal(lines.some((line) => line.includes("\x1b_G")), images === "kitty");
     const screen = lines.join("\n");
-    assert.match(screen, /Overview · 1 of 4 tasks done[\s\S]*✓ done cache-auditor · Inspect cache-auditor[\s\S]*Roster · 6 members[\s\S]*Posts · 5 total[\s\S]*> #5/);
+    assert.match(screen, /Overview · 1 of 4 tasks done[\s\S]*● Inspect cache-auditor +■ +1\/1  cache-auditor done[\s\S]*Roster · 6 members[\s\S]*Posts · 5 total[\s\S]*> #5/);
     const roster = screen.slice(screen.indexOf("Roster ·"), screen.indexOf("Posts ·"));
     if (images === "kitty") {
       assert.match(roster, /coordinator ♛.+cache-auditor.+data-auditor/);
@@ -603,6 +757,38 @@ test("board wheel keeps pane focus and walks the list in either direction", (t) 
   assert.equal(wheel(0, -1), undefined);
 });
 
+test("restore only repairs legacy chat resumes, not worker wakes or new tasks", async (t) => {
+  const { s } = fixture(t);
+  const theme = { fg: (_: string, text: string) => text } as Theme;
+  const restore = () => {
+    const copy = new Swarm(s.pi, s.ctx);
+    t.after(() => copy.stop());
+    copy.restore();
+    return copy;
+  };
+  await s.manage({ action: "add", name: "dev", brief: "verify" });
+  await s.waitForWorkers();
+  await s.manage({ action: "finish", summary: "Verified" });
+  // Older versions recorded resume + coordinator even for an ordinary question.
+  s.resume();
+  const lead = s.member("coordinator");
+  lead.state = "working";
+  s.board.update(lead);
+  const chat = restore();
+  assert.equal(chat.board.completed, true);
+  assert.match(tray(chat, theme, 100, -1, false)[0], /Done.*alt\+s board.*alt\+x dismiss/);
+  // A private wake under the old version left no public post or second resume.
+  s.wake(s.member("dev"), { text: "inspect", private: true });
+  await s.waitForWorkers();
+  assert.equal(restore().board.completed, false);
+  await s.manage({ action: "finish", summary: "Verified again" });
+  s.resume("New task");
+  s.board.update(lead);
+  const next = restore();
+  assert.equal(next.board.completed, false);
+  assert.doesNotMatch(tray(next, theme, 100, -1, false)[0], /Done|Verified/);
+});
+
 test("only working bees flap, and a completed swarm has a green Done row", async (t) => {
   const caps = getCapabilities();
   setCapabilities({ ...caps, images: "kitty" });
@@ -626,11 +812,14 @@ test("only working bees flap, and a completed swarm has a green Done row", async
   assert.notDeepEqual(sprites(), first);
   s.board.post("coordinator", "Not an explicit finish", "done");
   assert.doesNotMatch(tray(s, theme, 120, -1, false).join(""), /\x1b\[32m●|\bDone\b/);
+  await assert.rejects(s.manage({ action: "finish", summary: "Solo" }), /Assign a worker first/);
+  await s.manage({ action: "add", name: "dev", brief: "verify" });
+  await s.waitForWorkers();
   await s.manage({ action: "finish", summary: "Verified" });
   const done = sprites();
   now += 200;
   assert.deepEqual(sprites(), done);
-  assert.match(tray(s, theme, 120, -1, false).join(""), /\x1b\[32m● \x1b\[39mSwarm\(Investigate 中文 🐝\)  Done · 2 posts · alt\+s board · alt\+x dismiss/);
+  assert.match(tray(s, theme, 120, -1, false).join(""), /\x1b\[32m● \x1b\[39mSwarm\(Investigate 中文 🐝\)  Done · 4 posts · alt\+s board · alt\+x dismiss/);
   assert.match(tray(s, theme, 36, -1, false).join(""), /Done.*alt\+s/);
   assert.deepEqual(tray(s, theme, 120, -1, true), []);
   const restored = new Swarm(s.pi, s.ctx);
@@ -643,4 +832,50 @@ test("only working bees flap, and a completed swarm has a green Done row", async
   restored.board.record({ type: "finish" });
   assert.equal(restored.active, false);
   assert.deepEqual(tray(restored, theme, 120, -1, false), []);
+});
+
+test("the narrator observes public changes only and cannot substitute for a worker", async (t) => {
+  const { s, calls, nested } = fixture(t, ["Do not repost this reply."]);
+  assert.equal(s.overviewDir, undefined);
+  await assert.rejects(s.manage({ action: "add", name: "narrator", fork: "coordinator" }), /narrator/i);
+  await s.manage({ action: "add", name: "narrator" });
+  await s.waitForWorkers();
+  assert.equal(s.board.tasks.length, 0);
+  assert.ok(!s.board.members.has("monitor"));
+  assert.equal(s.board.posts.length, 0);
+  const agent = s.agents.get("narrator")!;
+  assert.match(agent.state.systemPrompt, /# You are @narrator/);
+  assert.deepEqual(agent.state.tools.map((t) => t.name).sort(), ["publish_overview", "read_board", "read_overview", "swarm_wait"]);
+  assert.throws(() => s.post("narrator", "@all hi"));
+  await assert.rejects(s.manage({ action: "add", name: "copy", brief: "test", fork: "narrator" }), /narrator/i);
+  s.wake(s.member("narrator"), { private: true, text: "private note" });
+  await s.waitForWorkers();
+  assert.equal(calls.length, 1);
+  s.post("coordinator", "@narrator hello");
+  s.post("coordinator", "second update");
+  s.post("coordinator", "third update");
+  await s.waitForWorkers();
+  assert.ok(calls.length > 1 && calls.length <= 3);
+  assert.doesNotMatch(JSON.stringify(calls), /private note/);
+  assert.equal(s.needsWorker, true);
+  await assert.rejects(s.manage({ action: "finish", summary: "Not yet" }), /Assign a worker/);
+  assert.deepEqual(nested, []);
+});
+
+test("public plans cover actual workers exactly once, excluding observers", async (t) => {
+  const { s } = fixture(t);
+  await s.manage({ action: "add", name: "dev", brief: "fix" });
+  await s.waitForWorkers();
+  const group = { id: "t-code", title: "Code", goal: "Test", tasks: ["dev"] };
+  const plan = { goal: { title: "Test", line: "Inspect" }, tasks: { dev: "Inspect" }, threads: [group] };
+  for (const bad of [
+    { ...plan, tasks: { ...plan.tasks, monitor: "No" } },
+    { ...plan, tasks: {} },
+    { ...plan, threads: [{ ...group, id: "../x" }] },
+    { ...plan, threads: [{ ...group, tasks: ["narrator"] }] },
+    { ...plan, threads: [group, { ...group, id: "again" }] },
+  ]) await assert.rejects(s.manage({ action: "plan", plan: bad }), /plan/i);
+  assert.equal(s.board.plan, undefined);
+  await s.manage({ action: "plan", plan });
+  assert.deepEqual(s.overview().plan, plan);
 });

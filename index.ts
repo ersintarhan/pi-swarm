@@ -1,18 +1,57 @@
-import { readFileSync } from "node:fs";
-import { stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, Editor, Text, isKeyRelease, parseKey, truncateToWidth } from "@earendil-works/pi-tui";
 import type { BoardEvent } from "./board.ts";
 import { openDiff } from "./diff.ts";
-import { Swarm, boardTools, mutations } from "./swarm.ts";
+import { Swarm, assignFirst, boardTools, bundledSkill, mutations, workspaceTools } from "./swarm.ts";
 import { BoardView, clean, tray, trayMembers } from "./ui.ts";
+import { startWeb, type WebServer } from "./web.ts";
 
-const skillPath = new URL("./resources/pi-swarm-coordinator/SKILL.md", import.meta.url);
+const guardedTools = new Set([...workspaceTools, "powershell"]);
+
+function openBrowser(url: string) {
+  const { CI, SSH_CONNECTION, SSH_CLIENT, DISPLAY, WAYLAND_DISPLAY } = process.env;
+  if (CI || SSH_CONNECTION || SSH_CLIENT) return;
+  const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32" : "xdg-open";
+  if (command === "xdg-open" && !DISPLAY && !WAYLAND_DISPLAY) return;
+  const args = command === "rundll32" ? ["url.dll,FileProtocolHandler", url] : [url];
+  // As in Pi's browser launcher, don't involve a shell. The URL is always shown separately.
+  spawn(command, args, { cwd: "/", stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref();
+}
+
+function webNotice(ctx: ExtensionContext, message: string, level: "info" | "error" = "info") {
+  if (ctx.hasUI) ctx.ui.notify(message, level);
+  else console.error(message);
+}
+
+const WEB_SESSIONS_KEY = Symbol.for("pi-swarm.web-sessions");
+
+type WebSessionState = {
+  generation: number;
+  owner?: symbol;
+  ready?: Promise<WebServer>;
+  server?: WebServer;
+  port?: number;
+  token?: string;
+  reopen: boolean;
+  closing?: Promise<void>;
+};
+
+function webSessions(): Map<string, WebSessionState> {
+  const store = globalThis as Record<symbol, Map<string, WebSessionState> | undefined>;
+  let sessions = store[WEB_SESSIONS_KEY];
+  if (!sessions) {
+    sessions = new Map<string, WebSessionState>();
+    store[WEB_SESSIONS_KEY] = sessions;
+  }
+  return sessions;
+}
 
 function loadCoordinatorSkill(ctx: ExtensionContext): string | undefined {
   try {
-    const body = stripFrontmatter(readFileSync(skillPath, "utf8")).trim();
-    if (!body) throw new Error("empty SKILL.md");
-    return body;
+    return `${bundledSkill("pi-swarm-coordinator")}\n\n${bundledSkill("swarm_pane")}`;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const message = `Cannot start or resume Swarm: bundled coordinator skill unavailable (${reason}). Reinstall pi-swarm-board.`;
@@ -23,6 +62,7 @@ function loadCoordinatorSkill(ctx: ExtensionContext): string | undefined {
 
 export default function swarmExtension(pi: ExtensionAPI) {
   let swarm: Swarm;
+  const workerParent = new AsyncLocalStorage<string>();
   let coordinatorSkill: string | undefined;
   let selection = -1;
   let dismissedAt = -1;
@@ -32,6 +72,9 @@ export default function swarmExtension(pi: ExtensionAPI) {
   let unsubscribe: (() => void) | undefined;
   let closeBoard: (() => void) | undefined;
   let tick: ReturnType<typeof setInterval> | undefined;
+  const webOwner = Symbol("pi-swarm.web-owner");
+  const fallbackSessionId = `ephemeral-${randomUUID()}`;
+  let currentSessionId = fallbackSessionId;
   const tools = boardTools(() => {
     if (!swarm?.active) throw new Error("Only the user can start a swarm with /swarm <task>.");
     return swarm;
@@ -56,7 +99,11 @@ export default function swarmExtension(pi: ExtensionAPI) {
         if (tool.name === "swarm") return { hiddenDeclarations: mutations };
       },
       execute(id, args, signal, onUpdate, ctx) {
-        swarm.toolContext = ctx;
+        swarm.toolContext = {
+          cwd: ctx.cwd,
+          get tools() { return ctx.tools; },
+          executeTool: (...args) => workerParent.run(id, () => ctx.executeTool(...args)),
+        };
         return tool.execute(id, args, signal, onUpdate);
       },
       renderShell: "self",
@@ -141,13 +188,186 @@ export default function swarmExtension(pi: ExtensionAPI) {
     }
   }
 
+  function sessionIdFor(ctx?: ExtensionContext): string {
+    const id = ctx?.sessionManager?.getSessionId?.();
+    if (id) return id;
+    const file = ctx?.sessionManager?.getSessionFile?.();
+    if (file) return `file:${file}`;
+    return currentSessionId;
+  }
+
+  function activeWebServer(): WebServer | undefined {
+    const state = webSessions().get(currentSessionId);
+    return state?.owner === webOwner ? state.server : undefined;
+  }
+
+  async function stopSessionWeb(
+    id: string,
+    options: { preserveForReload: boolean; ignoreOwner?: boolean },
+  ): Promise<void> {
+    const sessions = webSessions();
+    const state = sessions.get(id);
+    if (!state) return;
+    if (!options.ignoreOwner && state.owner && state.owner !== webOwner) return;
+    const hadWeb = Boolean(state.server || state.ready);
+    const { ready, server, closing: prevClosing } = state;
+    state.generation++;
+    state.owner = undefined;
+    state.ready = undefined;
+    state.server = undefined;
+    if (options.preserveForReload) {
+      state.reopen = hadWeb || state.reopen;
+      if (!state.reopen) {
+        state.port = undefined;
+        state.token = undefined;
+      }
+    } else {
+      state.reopen = false;
+      state.port = undefined;
+      state.token = undefined;
+    }
+    if (!prevClosing && !server && !ready) {
+      if (!state.reopen && sessions.get(id) === state) sessions.delete(id);
+      return;
+    }
+    const closeTask = (async () => {
+      if (prevClosing) await prevClosing;
+      let active = server;
+      if (!active && ready) active = await ready.catch(() => undefined);
+      if (active) {
+        if (options.preserveForReload && state.reopen) {
+          state.port = active.port;
+          state.token = active.token;
+        }
+        await active.close();
+      }
+    })().finally(() => {
+      if (state.closing === closeTask) {
+        state.closing = undefined;
+        if (!state.reopen && !state.ready && !state.server && sessions.get(id) === state) {
+          sessions.delete(id);
+        }
+      }
+    });
+    state.closing = closeTask;
+    return closeTask;
+  }
+
+  async function startSessionWeb(
+    ctx: ExtensionContext,
+    options?: { port?: number; token?: string; errorMessage?: string },
+  ): Promise<WebServer | undefined> {
+    const id = sessionIdFor(ctx);
+    currentSessionId = id;
+    const sessions = webSessions();
+    let state = sessions.get(id);
+    if (state?.owner && state.owner !== webOwner && (state.server || state.ready)) {
+      await stopSessionWeb(id, { preserveForReload: true, ignoreOwner: true });
+      state = sessions.get(id);
+    }
+    if (!state) {
+      state = { generation: 0, reopen: false };
+      sessions.set(id, state);
+    }
+    // Share an in-flight listen, but never publish a URL after stop or a session change.
+    if (state.ready && state.owner === webOwner) {
+      const existing = state.ready;
+      try {
+        const server = await existing;
+        return state.ready === existing ? server : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    const gen = ++state.generation;
+    const priorClose = state.closing;
+    state.owner = webOwner;
+    state.reopen = true;
+    const ready = (async () => {
+      if (priorClose) await priorClose;
+      if (state.generation !== gen || state.owner !== webOwner) throw new Error("cancelled");
+      const server = await startWeb(swarm, { port: options?.port, token: options?.token });
+      if (state.generation !== gen || state.owner !== webOwner) {
+        if (state.reopen && state.port === undefined) {
+          state.port = server.port;
+          state.token = server.token;
+        }
+        await server.close();
+        throw new Error("cancelled");
+      }
+      state.server = server;
+      state.port = server.port;
+      state.token = server.token;
+      state.reopen = true;
+      return server;
+    })();
+    state.ready = ready;
+    try {
+      const server = await ready;
+      return state.ready === ready ? server : undefined;
+    } catch {
+      if (state.ready === ready && state.owner === webOwner) {
+        state.owner = undefined;
+        state.ready = undefined;
+        state.server = undefined;
+        state.reopen = false;
+        if (!state.closing && sessions.get(id) === state) sessions.delete(id);
+        if (options?.errorMessage) webNotice(ctx, options.errorMessage, "error");
+      }
+      return undefined;
+    }
+  }
+
+  async function openWeb(ctx: ExtensionContext) {
+    if (!swarm.active) return webNotice(ctx, "No active swarm. Use /swarm <task>.");
+    const server = await startSessionWeb(ctx, { errorMessage: "Could not start the local Swarm dashboard." });
+    if (!server) return;
+    webNotice(ctx, `Swarm: ${server.url}`);
+    openBrowser(server.url);
+  }
+
+  async function reopenWeb(ctx: ExtensionContext) {
+    const id = sessionIdFor(ctx);
+    const sessions = webSessions();
+    const state = sessions.get(id);
+    if (!state?.reopen) return;
+    if (!swarm.active) {
+      state.reopen = false;
+      state.port = undefined;
+      state.token = undefined;
+      if (!state.ready && !state.server && !state.closing && sessions.get(id) === state) sessions.delete(id);
+      return;
+    }
+    const previousPort = state.port;
+    const server = await startSessionWeb(ctx, {
+      port: state.port,
+      token: state.token,
+      errorMessage: "Could not restart the local Swarm dashboard.",
+    });
+    if (!server) return;
+    if (previousPort && server.port !== previousPort) {
+      webNotice(ctx, `Swarm: ${server.url} (port ${previousPort} in use)`);
+    }
+  }
+
+  async function stopWeb(ctx?: ExtensionContext, preserveForReload = false) {
+    const id = sessionIdFor(ctx);
+    const tasks: Promise<void>[] = [stopSessionWeb(id, { preserveForReload })];
+    if (currentSessionId !== id) {
+      tasks.push(stopSessionWeb(currentSessionId, { preserveForReload: false }));
+    }
+    await Promise.all(tasks);
+  }
+
   function changed(event?: BoardEvent) {
+    if (event && event.type !== "history") activeWebServer()?.update();
     if (event?.type === "resume") dismissedAt = -1;
     if (selection > trayMembers(swarm).length) selection = -1;
     refresh?.();
   }
 
   function init(ctx: ExtensionContext) {
+    currentSessionId = sessionIdFor(ctx);
     swarm = new Swarm(pi, ctx);
     swarm.restore();
     if (swarm.active) {
@@ -181,34 +401,51 @@ export default function swarmExtension(pi: ExtensionAPI) {
     });
   }
 
-  function shutdown() {
+  function shutdown(ctx?: ExtensionContext, preserveForReload = false) {
     closeBoard?.();
     clearInterval(tick);
     unsubscribe?.();
     swarm?.stop();
     refresh = editorFocused = undefined;
+    return stopWeb(ctx, preserveForReload);
   }
-  pi.on("session_start", (_e, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
+    const nextId = sessionIdFor(ctx);
+    if (currentSessionId !== nextId && webSessions().has(currentSessionId)) {
+      await stopSessionWeb(currentSessionId, { preserveForReload: false });
+    }
     init(ctx);
-    if (ctx.mode !== "tui") return;
-    ctx.ui.addAutocompleteProvider((current) => ({
-      triggerCharacters: current.triggerCharacters,
-      async getSuggestions(lines, line, col, options) {
-        const prefix = lines[line].slice(0, col);
-        const base = await current.getSuggestions(lines, line, col, options);
-        if (!swarm.active || line !== 0 || !/^@[\w-]*$/.test(prefix)) return base;
-        const items = swarm.board.roster
-          .filter((m) => m.state !== "killed" && m.name !== "coordinator" && `@${m.name}`.startsWith(prefix))
-          .map((m) => ({ value: `@${m.name}`, label: `@${m.name}`, description: `Swarm · ${m.state}` }));
-        return items.length ? { prefix, items: [...items, ...(base?.items ?? [])] } : base;
-      },
-      applyCompletion: current.applyCompletion.bind(current),
-      shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
-    }));
+    if (ctx.mode === "tui") {
+      ctx.ui.addAutocompleteProvider((current) => ({
+        triggerCharacters: current.triggerCharacters,
+        async getSuggestions(lines, line, col, options) {
+          const prefix = lines[line].slice(0, col);
+          const base = await current.getSuggestions(lines, line, col, options);
+          if (!swarm.active || line !== 0 || !/^@[\w-]*$/.test(prefix)) return base;
+          const items = swarm.board.roster
+            .filter((m) => m.state !== "killed" && m.name !== "coordinator" && m.name !== "narrator" && `@${m.name}`.startsWith(prefix))
+            .map((m) => ({ value: `@${m.name}`, label: `@${m.name}`, description: `Swarm · ${m.state}` }));
+          return items.length ? { prefix, items: [...items, ...(base?.items ?? [])] } : base;
+        },
+        applyCompletion: current.applyCompletion.bind(current),
+        shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
+      }));
+    }
+    if (event.reason === "reload") {
+      await reopenWeb(ctx);
+    } else {
+      const state = webSessions().get(nextId);
+      if (state && !state.owner && !state.server && !state.ready) {
+        state.reopen = false;
+        state.port = undefined;
+        state.token = undefined;
+        if (!state.closing) webSessions().delete(nextId);
+      }
+    }
   });
-  pi.on("session_shutdown", () => shutdown());
-  pi.on("session_tree", (_e, ctx) => {
-    shutdown();
+  pi.on("session_shutdown", (event, ctx) => shutdown(ctx, event.reason === "reload"));
+  pi.on("session_tree", async (_e, ctx) => {
+    await shutdown(ctx, false);
     ctx.ui.setWidget("pi-swarm", undefined);
     init(ctx);
   });
@@ -217,7 +454,10 @@ export default function swarmExtension(pi: ExtensionAPI) {
     description: "Start a swarm of collaborating agents (Preview & Quota Heavy)",
     getArgumentCompletions(prefix) {
       if (!prefix) return null;
-      const hits = ["board", "stop"].filter((s) => s.startsWith(prefix)).map((value) => ({ label: value, value }));
+      // Pi replaces the entire argument prefix, not just the last word.
+      const web = /^web +(\S*)$/.exec(prefix);
+      if (web && "stop".startsWith(web[1])) return [{ label: "stop", value: "web stop" }];
+      const hits = ["board", "web", "stop"].filter((s) => s.startsWith(prefix)).map((value) => ({ label: value, value }));
       return hits.length ? hits : null;
     },
     async handler(args, ctx) {
@@ -228,6 +468,15 @@ export default function swarmExtension(pi: ExtensionAPI) {
         return;
       }
       if (task === "board") return board(ctx);
+      if (task === "web") return openWeb(ctx);
+      if (/^web\s+stop$/.test(task)) {
+        const state = webSessions().get(sessionIdFor(ctx));
+        if (!state || (state.owner && state.owner !== webOwner) || (!state.server && !state.ready)) {
+          return webNotice(ctx, "Swarm dashboard is not running.");
+        }
+        await stopWeb(ctx, false);
+        return webNotice(ctx, "Swarm dashboard stopped.");
+      }
       if (task === "stop") {
         if (!swarm.active) return ctx.ui.notify("No active swarm", "info");
         if (ctx.hasUI && !(await ctx.ui.confirm("Stop swarm?", "Cancel all running workers and keep the board.")))
@@ -240,7 +489,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
         activate(false);
         if (!ctx.isIdle()) ctx.abort();
         refresh?.();
-        return;
+        return stopWeb(ctx, false);
       }
       if (!swarm.active) {
         if (!ctx.isIdle()) return ctx.ui.notify("Wait for the current turn to finish.", "warning");
@@ -258,7 +507,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
         dismissedAt = selection = -1;
         activate(true);
         installTray();
-      }
+      } else swarm.resume(task);
       if (ctx.hasUI) pi.sendUserMessage(`/swarm ${task}`, { deliverAs: "steer" });
       else {
         pi.sendMessage({ customType: "swarm-task", content: `/swarm ${task}`, display: true }, { triggerTurn: true });
@@ -299,7 +548,8 @@ export default function swarmExtension(pi: ExtensionAPI) {
     if (!match || match[1] === "coordinator") return;
     const worker = swarm.board.members.get(match[1]);
     if (!worker) return;
-    if (worker.state === "killed") ctx.ui.notify(`@${worker.name} was removed.`, "warning");
+    if (worker.name === "narrator") ctx.ui.notify("The narrator only observes public updates.", "warning");
+    else if (worker.state === "killed") ctx.ui.notify(`@${worker.name} was removed.`, "warning");
     else {
       swarm.wake(worker, { private: true, text: `Private user message: ${match[2]}`, images: event.images });
       ctx.ui.notify(`Sent privately to @${worker.name}`, "info");
@@ -307,17 +557,23 @@ export default function swarmExtension(pi: ExtensionAPI) {
     return { action: "handled" };
   });
 
+  // Covers both direct calls and tools invoked from inside codemode.
+  pi.on("tool_call", (event) => {
+    // Workers from a previous assignment may still be running. Codemode also nests calls.
+    if (event.parentToolCallId && event.parentToolCallId === workerParent.getStore()) return;
+    if (swarm?.needsWorker && guardedTools.has(event.toolName.toLowerCase()))
+      return { block: true, reason: assignFirst };
+  });
+
   pi.on("before_agent_start", (event, ctx) => {
     if (!swarm.active || !coordinatorSkill) return;
     swarm.ctx = ctx;
     activate(true);
-    swarm.directTurn = event.messageType === "user" || event.message.customType === "swarm-task";
-    swarm.reminded = swarm.visibleReply = false;
+    swarm.beginTurn(event.messageType === "user" || event.message.customType === "swarm-task");
     const m = swarm.member("coordinator");
     if (ctx.model) m.model = `${ctx.model.provider}/${ctx.model.id}`;
     m.level = ctx.thinkingLevel ?? "off";
     m.state = "working";
-    if (swarm.directTurn) swarm.resume();
     swarm.board.update(m);
     const hint =
       ctx.mode === "tui"
@@ -350,10 +606,17 @@ export default function swarmExtension(pi: ExtensionAPI) {
       continue: true,
     };
   });
-  pi.on("agent_settled", () => {
+  pi.on("agent_settled", (event, ctx) => {
     const member = swarm.board.members.get("coordinator");
     if (!member) return;
     member.state = "waiting";
+    activeWebServer()?.update();
     refresh?.();
+    if (!event.aborted && swarm.active && swarm.visibleReply && swarm.board.dispatch === "pending") {
+      swarm.board.record({ type: "dispatch", state: "warned" });
+      const message = "Swarm: no worker assigned yet. Ask the coordinator to delegate or use /swarm stop to exit.";
+      if (ctx.mode === "print" || ctx.mode === "json") console.error(message);
+      else ctx.ui.notify(message, "warning");
+    }
   });
 }

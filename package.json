@@ -1,6 +1,6 @@
 {
   "name": "@marshamonkey25/pi-swarm-board",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "type": "module",
   "description": "Antigravity-style Swarm coordination and live board for Pi",
   "license": "MIT",
@@ -10,7 +10,7 @@
   },
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./index.ts"] },
-  "files": ["*.ts", "resources/pi-swarm-coordinator/SKILL.md"],
+  "files": ["*.ts", "resources/*/SKILL.md", "web/"],
   "scripts": {
     "test": "node --test test/*.test.ts",
     "check": "tsc --noEmit"

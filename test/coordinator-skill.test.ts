@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import {
   createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, stripFrontmatter,
 } from "@earendil-works/pi-coding-agent";
@@ -28,12 +28,17 @@ test("the bundled skill is scoped to active coordinator turns and is never disco
   t.after(() => session.dispose());
   await session.bindExtensions({});
   const skill = stripFrontmatter(await readFile(skillPath, "utf8")).trim();
+  const pane = stripFrontmatter(await readFile(new URL("../resources/swarm_pane/SKILL.md", import.meta.url), "utf8")).trim();
   const prompts: string[] = [];
-  faux.setResponses(Array.from({ length: 6 }, (_, index) => ({ messages }) => {
+  const call = (name: string, args = {}) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+  faux.setResponses(Array.from({ length: 8 }, () => ({ messages }) => {
+    const tools = getCurrentTools(messages);
+    if (tools.some((tool) => tool.name === "swarm_wait") && !tools.some((tool) => tool.name === "swarm"))
+      return call("swarm_wait");
     prompts.push(getCurrentSystemPrompt(messages));
-    return index === 2
-      ? fauxAssistantMessage(fauxToolCall("swarm", { action: "finish", summary: "verified" }), { stopReason: "toolUse" })
-      : fauxAssistantMessage("ok");
+    if (prompts.length === 2) return call("swarm", { action: "add", name: "dev", brief: "verify" });
+    if (prompts.length === 4) return call("swarm", { action: "finish", summary: "verified" });
+    return fauxAssistantMessage("ok");
   }));
 
   const turn = async (text: string) => {
@@ -52,9 +57,11 @@ test("the bundled skill is scoped to active coordinator turns and is never disco
     entry.data && typeof entry.data === "object" && "type" in entry.data ? [entry.data.type] : [],
   );
   assert.deepEqual(events.filter((event) => ["start", "complete", "resume", "finish"].includes(String(event))),
-    ["start", "complete", "resume", "finish"]);
-  assert.equal(prompts.length, 6);
-  assert.deepEqual(prompts.map((prompt) => prompt.split(skill).length - 1), [0, 1, 1, 1, 1, 0]);
+    ["start", "complete", "finish"]);
+  assert.equal(prompts.length, 7);
+  assert.deepEqual(prompts.map((prompt) => prompt.split(skill).length - 1), [0, 1, 1, 1, 1, 1, 0]);
+  assert.deepEqual(prompts.map((prompt) => prompt.split(pane).length - 1), [0, 1, 1, 1, 1, 1, 0]);
+  assert.ok(prompts.every((prompt) => !/# You are @(monitor|narrator)/.test(prompt)));
   assert.match(prompts[1], /Use the user's language for the swarm title, worker briefs, coordinator board posts, finish summary, and replies/);
   assert.ok(prompts.every((prompt) => !prompt.includes("name: pi-swarm-coordinator")));
   assert.ok(!loader.getSkills().skills.some((entry) => entry.name === "pi-swarm-coordinator"));

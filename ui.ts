@@ -13,7 +13,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { AgentDetail } from "./agent-detail.ts";
 import { beeColor, beeFrameMs, beeImage } from "./bees.ts";
-import type { Member, Post } from "./board.ts";
+import { observer, type Member, type Post } from "./board.ts";
+import type { OverviewView } from "./overview.ts";
 import type { Swarm } from "./swarm.ts";
 
 export const clean = (s: string) => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
@@ -41,7 +42,7 @@ export function tray(s: Swarm, theme: Theme, width: number, selected: number, di
   const key = (v: string) => theme.fg("accent", v);
   const dot = (i: number) => (i === selected ? key("> ") : "  ") + theme.fg(b.completed ? "success" : "warning", "● ");
   const rows: string[] = [];
-  const post = b.posts.at(-1);
+  const post = b.posts.length > b.taskAfter ? b.posts.at(-1) : undefined;
   if (!dismissed) {
     const title = (limit: number) => `${dot(0)}Swarm(${clip(flat(b.title), limit, "…")})  `;
     const latest = post ? `${post.author}: ${flat(post.body)}` : "Waiting for posts…";
@@ -95,14 +96,91 @@ const movement: Record<string, number> = {
 const memberModel = (m: Member) =>
   `${flat(m.model.slice(m.model.indexOf("/") + 1))} (${m.level.replace(/^\w/, (c) => c.toUpperCase())})`;
 const cardColumns = (width: number) => Math.floor(width / 27);
+
+type Workstream = OverviewView["workstreams"][number];
 const taskStage = {
-  working: ["success", "● working"],
-  review: ["accent", "◐ in review"],
-  waiting: ["muted", "○ waiting"],
-  blocked: ["warning", "! blocked"],
-  failed: ["error", "× failed"],
-  done: ["success", "✓ done"],
+  failed: [0, "error", "failed"],
+  blocked: [1, "error", "blocked"],
+  stale: [2, "warning", "stale"],
+  review: [3, "accent", "in review"],
+  active: [4, "warning", "working"],
+  queued: [5, "muted", "waiting"],
+  done: [6, "success", "done"],
 } as const;
+const stageOf = (work: Workstream) => taskStage[work.stale ? "stale" : work.state];
+const priority = (a: Workstream, b: Workstream) => stageOf(a)[0] - stageOf(b)[0];
+const doneCount = (work: Workstream[]) => work.filter((item) => item.state === "done").length;
+
+type Group = { title: string; items: Workstream[] };
+function progressRows(t: Theme, w: number, groups: Group[], attention: OverviewView["attention"]) {
+  const dim = (text: string) => t.fg("muted", text);
+  // Four cells for indent and dot, six for gaps. Keep the status visible even on narrow screens.
+  const largest = Math.max(8, ...groups.map((group) => group.items.length));
+  const fraction = 2 * String(largest).length + 1;
+  const room = w - 10 - fraction;
+  const blocks = Math.min(largest, room - 8 - 19);
+  const statusWidth = attention.length ? 36 : 25;
+  const titleWidth = Math.max(8, Math.min(28, room - blocks - statusWidth));
+  return groups.map(({ title, items }) => {
+    const lead = items[0];
+    const [, color, label] = stageOf(lead);
+    const dot = t.fg(color, "●");
+    const name = fit(flat(title || lead.title), titleWidth);
+    const bar = fit(items.map((item) => t.fg(stageOf(item)[1], "■")).join(""), blocks);
+    const score = dim(`${doneCount(items)}/${items.length}`.padEnd(fraction));
+    const prefix = `  ${dot} ${name}  ${bar}  ${score}  `;
+    if (title && lead.state === "done") return prefix + dim(label);
+
+    const owner = lead.owners[0];
+    const issue = attention.find((ask) => ask.refs.some((ref) => ref.member === owner));
+    const seq = issue?.refs.find((ref) => ref.seq)?.seq;
+    const status = ` ${label}` + (seq ? ` #${seq}` : "");
+    const member = clip(flat(owner), w - visibleWidth(prefix + status), "…");
+    const row = prefix + t.fg("accent", member) + dim(status);
+    if (!issue?.why || issue.why === lead.state || w - visibleWidth(row) < 6) return row;
+    return row + dim(` · ${flat(issue.why)}`);
+  });
+}
+
+function screenshotRow(t: Theme, w: number, reel: OverviewView["reel"]) {
+  const frames = reel.frames.slice(-2);
+  const prefix = "  Screenshots  ";
+  const arrow = " → ";
+  const cell = Math.floor((w - visibleWidth(prefix) - (frames.length - 1) * visibleWidth(arrow)) / frames.length);
+  const shots = frames.map(({ seq, caption }) => clip(`#${seq} ${flat(caption)}`, cell, "…"));
+  return t.fg("muted", prefix) + shots.join(t.fg("muted", arrow));
+}
+
+function overviewRows(s: Swarm, t: Theme, w: number, budget: number) {
+  const { view } = s.overview();
+  const { goal, workstreams, threads, attention, reel } = view;
+  if (!workstreams.length) return [];
+  const dim = (text: string) => t.fg("muted", text);
+  const total = `${doneCount(workstreams)} of ${workstreams.length} tasks done`;
+  let heading = t.bold("Overview") + dim(` · ${total}`);
+  for (const state of ["blocked", "failed"] as const) {
+    const count = workstreams.filter((item) => item.state === state).length;
+    if (count) heading += t.fg(taskStage[state][1], ` · ${count} ${state}`);
+  }
+  const line = goal.line && goal.line !== goal.title ? dim(`  ${flat(goal.line)}`) : "";
+  const rows = [heading, `  ${t.bold(flat(goal.title))}${line}`];
+
+  // Lead each outcome with its most urgent task. Without a plan keep the task list.
+  const groups = s.board.plan
+    ? threads.map((thread) => ({
+        title: thread.title,
+        items: workstreams.filter((work) => thread.workstreams.includes(work.id)).sort(priority),
+      }))
+    : workstreams.map((work) => ({ title: "", items: [work] }));
+  // Promote issues, keeping the existing thread or roster order otherwise.
+  const urgency = (item: Workstream) => Math.min(stageOf(item)[0], taskStage.active[0]);
+  groups.sort((a, b) => urgency(a.items[0]) - urgency(b.items[0]));
+  rows.push(...progressRows(t, w, groups.slice(0, Math.min(6, budget - rows.length)), attention));
+  if (rows.length < budget && s.board.narration?.as_of_seq === view.as_of_seq && !view.completed)
+    rows.push(`  ${flat(view.running_summary)}`);
+  if (rows.length < budget && reel.frames.length) rows.push(screenshotRow(t, w, reel));
+  return rows;
+}
 
 export class BoardView {
   focused = false;
@@ -279,14 +357,14 @@ export class BoardView {
     const latest = new Map(this.swarm.board.posts.map((p) => [p.author, p.time]));
     const body: string[] = [];
     const workerColors = [1, 2, 4, 5];
-    let workerIndex = roster.slice(0, start).filter((m) => m.name !== "coordinator" && m.name !== "monitor").length;
+    let workerIndex = roster.slice(0, start).filter((m) => m.name !== "coordinator" && !observer(m.name)).length;
     const pad = (s: string, n: number) => s + " ".repeat(Math.max(0, n - visibleWidth(s)));
     const nameColumns = Math.max(0, ...roster.map((m) => visibleWidth(m.name)));
     const images: Parameters<typeof beeImage>[0][] = [];
     for (const [i, m] of roster.slice(start, start + bands * cols).entries()) {
       const leader = m.name === "coordinator";
       const active = this.pane === "Roster" && m.name === this.member;
-      const colorIndex = leader ? 0 : m.name === "monitor" ? 3 : workerColors[workerIndex++ % workerColors.length];
+      const colorIndex = leader ? 0 : observer(m.name) ? 3 : workerColors[workerIndex++ % workerColors.length];
       const name = t.style(m.name + (leader && cards ? " ♛" : ""), {
         fg: cards ? beeColor(colorIndex, t) : undefined,
         bold: cards || active,
@@ -390,17 +468,9 @@ export class BoardView {
     const reservePosts = Math.min(4, Math.max(1, posts.length)) + Number(this.showMessage);
     const taskRoom = h - lines.length - footer.length - sectionH * panes.length - reservePosts -
       (kitty && w >= 54 ? 3 * Math.ceil(roster.length / cardColumns(w)) : roster.length) - (this.details ? 3 : 0);
-    if (w >= 54 && taskRoom >= 3 && panes.includes("Roster") && panes.includes("Posts")) {
-      const tasks = b.tasks;
-      if (tasks.length) {
-        const done = tasks.filter((m) => m.stage === "done").length;
-        lines.push(rule, bold("Overview") + dim(` · ${done} of ${tasks.length} tasks done`), `  ${flat(b.goal)}`);
-        for (const m of tasks.slice(0, Math.min(4, taskRoom - 3))) {
-          const stage = m.state === "paused" ? "failed" : m.state === "working" ? "working" : m.stage;
-          const [color, label] = taskStage[stage];
-          lines.push(`  ${t.fg(color, label)} ${m.name}${m.brief ? dim(` · ${flat(m.brief)}`) : ""}`);
-        }
-      }
+    if (w >= 54 && taskRoom >= 3 && panes.includes("Roster") && panes.includes("Posts") && b.tasks.length) {
+      const overview = overviewRows(this.swarm, t, w, taskRoom - 1);
+      if (overview.length) lines.push(rule, ...overview);
     }
     const room = Math.max(1, h - lines.length - footer.length - sectionH * panes.length);
     const section = (pane: Pane, note: string, body: string[]) => {
