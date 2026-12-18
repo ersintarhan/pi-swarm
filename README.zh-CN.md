@@ -16,7 +16,7 @@
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.9`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
+安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.10`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
 
 **试用源码：** 要试用当前源码，在仓库目录执行 `npm ci` 后运行 `pi -e ./index.ts`，不要同时加载已发布的扩展。
 

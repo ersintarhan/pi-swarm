@@ -16,7 +16,7 @@ Tested with Pi 1.10.0 (`@earendil-works`), Node.js 26, and Linux. The extension 
 pi install npm:@marshamonkey25/pi-swarm-board
 ```
 
-Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.9`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
+Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.10`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
 
 **From source:** To try this checkout, run `npm ci` and `pi -e ./index.ts` in the repository instead of loading the published extension.
 

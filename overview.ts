@@ -56,7 +56,20 @@ function excerpt(text: string, max: number) {
   return clip(line ?? "", max);
 }
 
-type Progress = { assignment?: Post; latest?: Post; report?: Post };
+type Progress = { assignment?: Post; latest?: Post; report?: Post; delivery?: Post };
+
+function coordinatorProgress(post: Post, name: string, previous: Progress | undefined, completed: boolean): Progress {
+  if (post.brief || !previous) return { assignment: post };
+  // Broadcasts and incidental mentions wake workers without reassigning them.
+  if (/^@([\w-]+)/.exec(post.body)?.[1].toLowerCase() !== name) return previous;
+  if (!completed) return post.to.length === 1 ? { assignment: post } : previous;
+
+  // At close, a blocked follow-up can be handed back by citing the owner's original delivery.
+  const { delivery, report } = previous;
+  if (report?.stage === "blocked" && delivery && post.body.match(/#\d+/g)?.includes(`#${delivery.id}`))
+    return { assignment: previous.assignment, latest: delivery, report: delivery };
+  return previous;
+}
 
 // Replay public assignments rather than trusting a retained stage or private wake.
 // A task boundary leaves previous posts available on the board but not in the new totals.
@@ -66,11 +79,12 @@ function currentProgress(board: Board) {
     if (post.id <= board.taskAfter || post.final) continue;
     if (post.author === "coordinator") {
       const targets = post.brief ? post.to.slice(0, 1) : post.to;
-      for (const name of targets) facts.set(name, { assignment: post });
+      for (const name of targets) facts.set(name, coordinatorProgress(post, name, facts.get(name), board.completed));
     } else {
       const progress = facts.get(post.author) ?? {};
       progress.latest = post;
       if (post.stage) progress.report = post;
+      if (post.stage === "done") progress.delivery = post;
       facts.set(post.author, progress);
     }
   }

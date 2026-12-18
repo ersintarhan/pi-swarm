@@ -136,6 +136,44 @@ test("reused workers need fresh evidence, but handoff mentions and follow-up que
   assert.equal(board.posts[0].body, "Previous delivery");
 });
 
+test("coordinator reminders preserve reports and closing a follow-up can cite the original delivery", () => {
+  const board = team("chain", "qa");
+  board.post("coordinator", "@chain Inspect", undefined, "brief");
+  board.post("chain", "Inspected", "done");
+  board.post("qa", "Verified", "done");
+  board.post("coordinator", "Thanks @qa");
+  board.post("coordinator", "@all Keep going");
+  const current = () => buildOverview(board).view;
+  assert.equal(current().running_summary, "2/2 done");
+
+  board.post("coordinator", "@chain Implement");
+  board.post("chain", "Read-only", "blocked");
+  board.post("coordinator", "@all Send updates");
+  assert.equal(current().now.chain, "blocked");
+  board.post("coordinator", "@chain Inspection #2 accepted, stand by. @qa Thanks.");
+  board.post("coordinator", "@all Keep going");
+  board.record({ type: "complete" });
+  const view = current();
+  assert.equal(view.running_summary, "Completed · 2/2 done");
+  assert.equal(view.threads[0].now, "2/2 done");
+  assert.equal(view.workstreams[0].title, "Inspect");
+  assert.deepEqual(view.workstreams[0].refs, [{ member: "chain" }, { seq: 2 }]);
+});
+
+test("closing the board does not turn an unresolved blocker into a delivery", () => {
+  const board = team("dev", "qa");
+  board.post("dev", "First delivery", "done");
+  board.post("qa", "Verified", "done");
+  board.post("coordinator", "@dev Follow up");
+  board.post("dev", "Missing input", "blocked");
+  board.post("coordinator", "@dev See #2 and #10");
+  board.post("coordinator", "@all Stand by");
+  board.record({ type: "complete" });
+  const { view } = buildOverview(board);
+  assert.equal(view.running_summary, "Completed · 1/2 done · 1 blocked");
+  assert.equal(view.attention[0].why, "Missing input");
+});
+
 const png = Buffer.from("89504e470d0a1a0a", "hex");
 
 test("reel requires worker lines and allowed, existing, small, real image paths", (t) => {
