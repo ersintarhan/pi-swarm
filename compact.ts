@@ -1,0 +1,78 @@
+import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { calculateContextTokens, compact, estimateTokens, findCutPoint, type SessionEntry } from "@earendil-works/pi-coding-agent";
+
+const timeoutMs = 600_000;
+
+// Pi's update prompt preserves everything, so repeated summaries would only grow.
+const focus = `what this swarm worker needs to continue its assignment.
+
+SIZE LIMIT. This overrides any instruction above to preserve all previous information. Keep the whole summary under 16,000 characters and condense the previous summary instead of copying it:
+- Keep complete: open work, blockers, unanswered questions and who must answer them, and every instruction or limit from the user or coordinator.
+- Name the files changed, the branch, and any commit or uncommitted state that others depend on.
+- Give the exact command and result of checks that ran. Call work done only when a result shows it.
+- Cite board posts by #id. They can be read again with read_board, so do not repeat them.
+- Leave out what was replaced and details that can be read again from a file.`;
+
+export type Compaction = { summary: string; from: number; at: number; time: number };
+
+export function summaryMessage({ summary, time }: Compaction): AgentMessage {
+  const text = `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${summary}\n</summary>`;
+  return { role: "user", content: [{ type: "text", text }], timestamp: time };
+}
+
+/** Context size, from the last reported usage. Usage from before a compaction describes the old context. */
+export function contextTokens(history: AgentMessage[], compaction?: Compaction) {
+  let tokens = 0;
+  for (let i = history.length - 1; i >= (compaction?.from ?? 0); i--) {
+    const message = history[i];
+    if (message.role === "assistant" && i >= (compaction?.at ?? 0)) {
+      const used = calculateContextTokens(message.usage);
+      if (used > 0) return used + tokens;
+    }
+    tokens += estimateTokens(message);
+  }
+  return tokens + (compaction ? estimateTokens(summaryMessage(compaction)) : 0);
+}
+
+/** Index of the first message to keep, or undefined when there is nothing older to summarize. */
+export function cutIndex(history: AgentMessage[], from: number, keepRecentTokens: number) {
+  const entries = history.map((message, i): SessionEntry => ({
+    type: "message", id: String(i), parentId: i ? String(i - 1) : null, timestamp: "", message,
+  }));
+  const cut = findCutPoint(entries, from, entries.length, keepRecentTokens).firstKeptEntryIndex;
+  return cut > from ? cut : undefined;
+}
+
+/** Summarizes messages with Pi's own compaction prompt, using the first model that works. */
+export async function summarize(
+  messages: AgentMessage[],
+  previousSummary: string | undefined,
+  models: Model<Api>[],
+  streamFn: StreamFn,
+  signal?: AbortSignal,
+) {
+  const errors: string[] = [];
+  for (const model of models) {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      const { summary, usage } = await compact(
+        {
+          firstKeptEntryId: "kept", messagesToSummarize: messages, turnPrefixMessages: [], isSplitTurn: false,
+          tokensBefore: 0, previousSummary, fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+          settings: { enabled: true, reserveTokens: 0, keepRecentTokens: 0 },
+        },
+        model, undefined, undefined, focus, combined, undefined, streamFn,
+      );
+      // An aborted request can resolve with an empty summary. Using it would erase the history.
+      combined.throwIfAborted();
+      if (!summary.trim()) throw new Error("empty summary");
+      return { summary: summary.trim(), usage, model };
+    } catch (e) {
+      signal?.throwIfAborted();
+      errors.push(`${model.provider}/${model.id}: ${timeout.aborted ? "timed out" : e instanceof Error ? e.message : e}`);
+    }
+  }
+  throw new Error(errors.join("; "));
+}

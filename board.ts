@@ -1,4 +1,5 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { summaryMessage, type Compaction } from "./compact.ts";
 
 export const stages = ["working", "review", "waiting", "blocked", "failed", "done"] as const;
 export type Stage = (typeof stages)[number];
@@ -43,6 +44,7 @@ export type BoardEvent =
   | { type: "member"; member: Member }
   | { type: "post"; post: Post }
   | { type: "history"; name: string; messages: AgentMessage[] }
+  | { type: "compact"; name: string; compaction: Compaction }
   | { type: "title"; title: string }
   | { type: "dispatch"; state: "pending" | "warned"; goal?: string }
   | { type: "complete" | "resume" | "finish" };
@@ -74,6 +76,7 @@ export class Board {
   members = new Map<string, Member>();
   posts: Post[] = [];
   history = new Map<string, AgentMessage[]>();
+  compactions = new Map<string, Compaction>();
   save: (event: BoardEvent) => void = () => {};
 
   apply(event: BoardEvent) {
@@ -96,6 +99,7 @@ export class Board {
         this.members.clear();
         this.posts = [];
         this.history.clear();
+        this.compactions.clear();
         break;
       case "title":
         this.title = event.title;
@@ -126,6 +130,9 @@ export class Board {
         this.history.set(event.name, log);
         break;
       }
+      case "compact":
+        this.compactions.set(event.name, event.compaction);
+        break;
       case "complete":
         this.completed = true;
         break;
@@ -141,6 +148,13 @@ export class Board {
         }
         break;
     }
+  }
+
+  /** What the member's model sees. `history` keeps the whole conversation for the detail view. */
+  context(name: string): AgentMessage[] {
+    const log = this.history.get(name) ?? [];
+    const compaction = this.compactions.get(name);
+    return compaction ? [summaryMessage(compaction), ...log.slice(compaction.from)] : [...log];
   }
 
   record(event: BoardEvent) {

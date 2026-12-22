@@ -110,6 +110,20 @@ A role applies to the worker with that name and to names that start with it and 
 
 A model requested for a worker in the task wins over the file. Models must be available in Pi and, if you use scoped models, within that scope; otherwise adding the worker fails with the reason. Existing workers keep their model.
 
+## Worker compaction
+
+Before each request, Swarm checks the worker’s context against Pi’s own compaction settings, including `compaction.modelOverrides`. When it is nearly full, older messages are replaced by a summary, also in the middle of a long turn. If a provider still reports an overflow, the worker compacts and retries once. The detail view keeps the whole conversation.
+
+The worker’s own model writes the summary. To use a cheaper one, add `compaction` to either `swarm.json`; a list is tried in order, with the worker’s own model last:
+
+```json
+{
+  "compaction": { "model": ["provider/small-id", "provider/other-id"] }
+}
+```
+
+If every model fails, the worker continues with its full context and tries again on its next wake or on an overflow.
+
 ## Extra tools for all subagents
 
 Add exact Pi tool names to `~/.pi/agent/settings.json` or a trusted project’s `.pi/settings.json`, then run `/reload`. A project list replaces the global list. Omit the setting or use `[]` for the defaults.

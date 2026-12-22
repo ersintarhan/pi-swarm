@@ -2,12 +2,13 @@ import { readFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import timers from "node:timers/promises";
-import { Agent, type AgentToolParams, type AgentTool } from "@earendil-works/pi-agent-core";
-import { StringEnum, type ImageContent } from "@earendil-works/pi-ai";
-import { stripFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { Agent, type AgentMessage, type AgentToolParams, type AgentTool } from "@earendil-works/pi-agent-core";
+import { getCurrentSystemMessage, isContextOverflow, StringEnum, type Api, type ImageContent, type Model } from "@earendil-works/pi-ai";
+import { SettingsManager, shouldCompact, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { Board, formatPost, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
+import { contextTokens, cutIndex, summarize } from "./compact.ts";
 import { loadConfig, roleConfig, type RoleModels } from "./config.ts";
 import { buildOverview, overviewDir, overviewWorkers, writeOverview, type Overview } from "./overview.ts";
 import { workingCopy, cleanCopy } from "./workspace.ts";
@@ -150,6 +151,8 @@ export class Swarm {
   agents = new Map<string, Agent>();
   private inbox = new Map<string, Wake[]>();
   private runs = new Set<Promise<void>>();
+  private overflowed = new Set<string>();
+  private compactionFailed = new Set<string>();
   private narrating?: Promise<void>;
   private snapshot?: Overview;
   private exportFailed = false;
@@ -453,7 +456,7 @@ export class Swarm {
         const source =
           fork.name === "coordinator"
             ? this.ctx.sessionManager.getBranch().flatMap((e) => (e.type === "message" ? [e.message] : []))
-            : (this.board.history.get(fork.name) ?? []);
+            : this.board.context(fork.name);
         const messages = source.filter((m) => ["user", "assistant", "toolResult"].includes(m.role));
         // The coordinator may be in the middle of the add tool call.
         if (messages.at(-1)?.role === "assistant" && fork.name === "coordinator") messages.pop();
@@ -616,6 +619,7 @@ export class Swarm {
     this.board.update(m);
     if (!observer(m.name) && !queue[0].private) this.refreshOverview();
     let privateMessage = !!queue[0].private;
+    this.compactionFailed.delete(m.name);
     try {
       const agent = this.agents.get(m.name) ?? this.createAgent(m);
       this.agents.set(m.name, agent);
@@ -632,6 +636,13 @@ export class Swarm {
           text,
           batch.flatMap((w) => w.images ?? []),
         );
+        const failed = agent.state.messages.at(-1);
+        if (this.active && failed?.role === "assistant" && agent.state.errorMessage && isContextOverflow(failed)) {
+          // The failed reply isn't in the board's context. Compact there and retry the request once.
+          this.overflowed.add(m.name);
+          agent.state.messages = this.visible(m, agent.state.messages);
+          await agent.continue();
+        }
         if (!this.active || agent.signal?.aborted || this.board.members.get(m.name)?.state === "killed") return;
         if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
         const last = agent.state.messages.at(-1);
@@ -656,6 +667,7 @@ export class Swarm {
         this.post(m.name, "@coordinator Paused after an error. Check the member details before retrying.", "failed");
     } finally {
       this.inbox.delete(m.name);
+      this.overflowed.delete(m.name);
       if (this.active && this.board.members.get(m.name)?.state !== "killed") {
         if (m.state === "working") m.state = "waiting";
         m.activity = "";
@@ -706,9 +718,70 @@ export class Swarm {
     return tools;
   }
 
+  private visible(m: Member, messages: AgentMessage[]) {
+    const system = getCurrentSystemMessage(messages);
+    return [...(system ? [system] : []), ...this.board.context(m.name)];
+  }
+
+  /** Compacts a member's context when it is nearly full. Returns whether it changed. */
+  private async compactIfNeeded(m: Member, model: Model<Api>, signal?: AbortSignal) {
+    const { board } = this;
+    const overflow = this.overflowed.delete(m.name);
+    if (!overflow && this.compactionFailed.has(m.name)) return false;
+    // Let Pi resolve its own settings, including limits set per model.
+    const settings = SettingsManager.inMemory(this.pi.getSettings()).getCompactionSettings(model);
+    const history = board.history.get(m.name) ?? [];
+    const previous = board.compactions.get(m.name);
+    const before = contextTokens(history, previous);
+    if (!settings.enabled || (!overflow && !shouldCompact(before, model.contextWindow, settings))) return false;
+    const from = previous?.from ?? 0;
+    const cut = cutIndex(history, from, settings.keepRecentTokens);
+    if (cut === undefined) return false;
+    m.activity = "Compacting";
+    this.changed();
+    try {
+      const configured = loadConfig(this.ctx).compactionModels.map((id) => {
+        const slash = id.indexOf("/");
+        const found = this.ctx.modelRegistry.find(id.slice(0, slash), id.slice(slash + 1));
+        if (!found) this.ctx.ui.notify(`swarm.json compaction model ${id} not found`, "warning");
+        return found;
+      });
+      const models = [...configured, model].filter((found) => found !== undefined);
+      const result = await summarize(history.slice(from, cut), previous?.summary, models,
+        (model, context, opts) => this.ctx.modelRegistry.streamSimple(model, context, opts), signal);
+      signal?.throwIfAborted();
+      if (!this.active || board.members.get(m.name)?.state === "killed") return false;
+      const compaction = { summary: result.summary, from: cut, at: history.length, time: Date.now() };
+      board.record({ type: "compact", name: m.name, compaction });
+      if (result.usage)
+        this.pi.appendUsage({
+          kind: "swarm", note: `${m.name} compaction`, provider: result.model.provider, model: result.model.id, usage: result.usage,
+        });
+      const size = (tokens: number) => `${Math.round(tokens / 1000)}K`;
+      this.ctx.ui.notify(`@${m.name} compacted: ${size(before)} → ~${size(contextTokens(history, compaction))} tokens`, "info");
+      return true;
+    } catch (e) {
+      signal?.throwIfAborted();
+      // Room is usually left for more turns. Don't pay for another attempt until the next wake or an overflow.
+      this.compactionFailed.add(m.name);
+      this.ctx.ui.notify(`@${m.name} compaction failed: ${e instanceof Error ? e.message : e}`, "warning");
+      return false;
+    } finally {
+      m.activity = "Thinking";
+      this.changed();
+    }
+  }
+
   private createAgent(m: Member) {
     const model = this.resolveModel(m.model);
-    const agent = new Agent({
+    const agent: Agent = new Agent({
+      // Runs before every request, so a long turn can compact between two tool calls.
+      prepareRequest: async ({ context, model }, signal) => {
+        if (!(await this.compactIfNeeded(m, model, signal))) return undefined;
+        const messages = this.visible(m, context.messages);
+        agent.state.messages = messages;
+        return { context: { ...context, messages: [...messages] } };
+      },
       sessionId: crypto.randomUUID(),
       toolExecution: "sequential",
       streamFn: (model, context, opts) =>
@@ -716,7 +789,7 @@ export class Swarm {
       initialState: {
         model,
         thinkingLevel: m.level,
-        messages: this.board.history.get(m.name) ?? [],
+        messages: this.board.context(m.name),
         systemPrompt: observer(m.name)
           ? bundledSkill(m.name === "monitor" ? "swarm_monitor" : "swarm_narrator")
           : `You are @${m.name}${m.group ? ` in @${m.group}` : ""}, an independent swarm worker. Goal: ${this.board.goal}
