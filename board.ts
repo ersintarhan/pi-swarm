@@ -8,6 +8,8 @@ export type Member = {
   group?: string;
   brief: string;
   model: string;
+  /** The user's choices in order, when there is a fallback. */
+  models?: string[];
   level: ThinkingLevel;
   cwd: string;
   branch?: string;

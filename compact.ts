@@ -1,5 +1,5 @@
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, RetryPolicy } from "@earendil-works/pi-ai";
 import { calculateContextTokens, compact, estimateTokens, findCutPoint, type SessionEntry } from "@earendil-works/pi-coding-agent";
 
 const timeoutMs = 600_000;
@@ -52,6 +52,7 @@ export async function summarize(
   models: Model<Api>[],
   streamFn: StreamFn,
   signal?: AbortSignal,
+  retry?: RetryPolicy,
 ) {
   const errors: string[] = [];
   for (const model of models) {
@@ -65,6 +66,7 @@ export async function summarize(
           settings: { enabled: true, reserveTokens: 0, keepRecentTokens: 0 },
         },
         model, undefined, undefined, focus, combined, undefined, streamFn,
+        undefined, model === models.at(-1) ? retry : undefined, // Trying the next model beats waiting.
       );
       // An aborted request can resolve with an empty summary. Using it would erase the history.
       combined.throwIfAborted();

@@ -6,18 +6,19 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ThinkingLevel[];
+const modelId = Type.String({ pattern: "^[^/\\s]+/\\S+$" });
 const roleSchema = Type.Object({
-  model: Type.Optional(Type.String({ pattern: "^[^/\\s]+/\\S+$" })),
+  model: Type.Optional(Type.Union([modelId, Type.Array(modelId, { minItems: 1 })])),
   thinking: Type.Optional(Type.Union(levels.map((level) => Type.Literal(level)))),
 }, { additionalProperties: false });
-const modelId = Type.String({ pattern: "^[^/\\s]+/\\S+$" });
 const configSchema = Type.Object({
   models: Type.Optional(Type.Record(Type.String(), roleSchema)),
   compaction: Type.Optional(Type.Object({
     model: Type.Optional(Type.Union([modelId, Type.Array(modelId)])),
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
-export type RoleConfig = { model?: string; thinking?: ThinkingLevel };
+/** Models after the first are fallbacks, used when the one before reaches a limit. */
+export type RoleConfig = { model?: string | string[]; thinking?: ThinkingLevel };
 export type RoleModels = Record<string, RoleConfig>;
 type SwarmFile = { models?: RoleModels; compaction?: { model?: string | string[] } };
 export type SwarmConfig = { models: RoleModels; compactionModels: string[] };
@@ -68,6 +69,6 @@ export function roleConfig(models: RoleModels, name: string): RoleConfig {
 export function describeRoles(models: RoleModels) {
   const roles = Object.entries(models).filter(([role]) => !["default", "monitor", "narrator"].includes(role));
   if (!roles.length) return "";
-  const list = roles.map(([role, { model }]) => `${role}${model ? ` (${model})` : ""}`).join(", ");
+  const list = roles.map(([role, { model }]) => `${role}${model ? ` (${[model].flat()[0]})` : ""}`).join(", ");
   return `The user configured models for these worker roles: ${list}. Name a worker with that role, or role-suffix such as ${roles[0][0]}-api, and omit model so its configuration applies.`;
 }

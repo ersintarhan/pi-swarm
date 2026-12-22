@@ -90,7 +90,7 @@ The detail view shows the assignment, available tools, and visible messages and 
 - **Permissions.** Ordinary file inspection is confined to the worker’s workspace. Swarm adds no approval prompts for commands or writes. If Pi does not block them, they can run, including in non-interactive mode. **A separate working copy is not a sandbox.**
 - **Working copies.** Git copies use worktrees and branches, carrying staged, unstaged, and non-ignored untracked files. Non-Git copies are limited to 100,000 entries and 4 GiB. Copies live on disk under `~/.local/state/pi-swarm/worktrees` (or `$XDG_STATE_HOME`), so uncommitted work survives a restart. They are cleaned up when a worker is removed, on `/swarm stop`, and, for ended sessions, when a new swarm starts. Only a Git worktree with no uncommitted or untracked files and no commit outside a branch is removed; ignored files such as build output go with it, and its branch is deleted once merged. Everything else is kept and listed. If a resumed worker’s clean worktree was removed, it is recreated from its branch.
 - **Privacy.** Board posts and worker conversations are saved in the Pi session. Direct messages are not encrypted or access-isolated. Switching models or explicitly forking a conversation can carry that worker’s history, including private messages. Do not send secrets.
-- **Capacity.** Up to 12 workers can join, in addition to the coordinator, monitor and optional narrator. A model error pauses a worker instead of automatically retrying. Model context limits and quotas still apply.
+- **Capacity.** Up to 12 workers can join, in addition to the coordinator, monitor and optional narrator. Workers retry busy providers and can move to a fallback model; see [Rate limits](#rate-limits-and-fallback-models). Other model errors pause the worker. Model context limits and quotas still apply.
 
 ## Models by role
 
@@ -109,6 +109,18 @@ Set defaults in `~/.pi/agent/swarm.json`. A trusted project’s `.pi/swarm.json`
 A role applies to the worker with that name and to names that start with it and a hyphen: `verifier` covers `verifier-2` and `verifier-api`. The longest match wins, and missing fields come from `default`, then from the coordinator’s current model and thinking level. `default` also covers `monitor` and `narrator`. The coordinator is told the configured worker roles so it can name workers accordingly.
 
 A model requested for a worker in the task wins over the file. Models must be available in Pi and, if you use scoped models, within that scope; otherwise adding the worker fails with the reason. Existing workers keep their model.
+
+## Rate limits and fallback models
+
+A busy or unreachable provider is retried with Pi’s own `retry` settings. After a rate limit, all workers on that provider wait together and then continue one after another. Waiting workers still count as working, so the monitor stays quiet.
+
+A used-up quota isn’t retried. Give a role a list of models in `swarm.json` to continue on the next one, with the conversation kept:
+
+```json
+{ "models": { "verifier": { "model": ["provider/model-id", "other/model-id"] } } }
+```
+
+The same happens when the retries run out. Swarm notes the change on the board and skips the limited model for other workers with a fallback, for 30 minutes after a used-up quota and 5 minutes otherwise. A worker stays on its fallback. Without a list, or for a model you name in the task, the worker pauses and tells the coordinator why. The coordinator’s own model is handled by Pi and never switched.
 
 ## Worker compaction
 

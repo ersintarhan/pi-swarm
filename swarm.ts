@@ -3,13 +3,14 @@ import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import timers from "node:timers/promises";
 import { Agent, type AgentMessage, type AgentToolParams, type AgentTool } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemMessage, isContextOverflow, StringEnum, type Api, type ImageContent, type Model } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, isContextOverflow, retryDelayMs, StringEnum, type Api, type ImageContent, type Model } from "@earendil-works/pi-ai";
 import { SettingsManager, shouldCompact, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { Board, formatPost, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
 import { contextTokens, cutIndex, summarize } from "./compact.ts";
 import { loadConfig, roleConfig, type RoleModels } from "./config.ts";
+import { isThrottled, limitKind, Limits } from "./limits.ts";
 import { buildOverview, overviewDir, overviewWorkers, writeOverview, type Overview } from "./overview.ts";
 import { claimCopy, removeCopy, reviveCopy, sweepCopies, workingCopy } from "./workspace.ts";
 
@@ -152,6 +153,9 @@ export class Swarm {
   private inbox = new Map<string, Wake[]>();
   private runs = new Set<Promise<void>>();
   private claims?: Promise<unknown>;
+  private limits = new Limits();
+  private retryAt = new Map<string, number>();
+  private notices = new Set<number>();
   private overflowed = new Set<string>();
   private compactionFailed = new Set<string>();
   private narrating?: Promise<void>;
@@ -350,18 +354,21 @@ export class Swarm {
   }
 
   // Resolves before anything is created, so a bad entry never leaves a half-built team.
-  private configured(roles: RoleModels, name: string, model?: string): Partial<Pick<Member, "model" | "level">> {
+  private configured(roles: RoleModels, name: string, model?: string): Partial<Pick<Member, "model" | "models" | "level">> {
     const role = roleConfig(roles, name);
-    const id = model ?? role.model;
-    let chosen;
+    let models: string[];
     try {
-      chosen = id ? this.resolveModel(id) : undefined;
+      models = [model ?? role.model ?? []].flat().map((id) => {
+        const { provider, id: found } = this.resolveModel(id);
+        return `${provider}/${found}`;
+      });
     } catch (e) {
       if (model) throw e;
       throw new Error(`swarm.json model for @${name}: ${e instanceof Error ? e.message : e}`);
     }
     return {
-      ...(chosen && { model: `${chosen.provider}/${chosen.id}` }),
+      ...(models.length && { model: models[0] }),
+      ...(models.length > 1 && { models }),
       ...(role.thinking && { level: role.thinking }),
     };
   }
@@ -419,6 +426,7 @@ export class Swarm {
       if (!model || m.state === "working") throw new Error("Specify a model and a waiting or paused member");
       const next = this.resolveModel(model);
       m.model = `${next.provider}/${next.id}`;
+      m.models = undefined; // An explicit choice replaces the configured fallbacks.
       this.agents.delete(name);
       this.board.update(m);
       if (name === "narrator") {
@@ -646,7 +654,7 @@ export class Swarm {
     try {
       if (m.branch && await reviveCopy(m.cwd, m.branch, this.ctx.cwd))
         queue[0].text += `\n\n(Your working copy was clean and had been removed. It is back on branch ${m.branch}; check git log and git status before relying on earlier state.)`;
-      const agent = this.agents.get(m.name) ?? this.createAgent(m);
+      let agent = this.agents.get(m.name) ?? this.createAgent(m);
       this.agents.set(m.name, agent);
       while (this.active && queue.length && this.board.members.get(m.name)?.state === "working") {
         // Never merge a private user message into a public board wakeup.
@@ -661,17 +669,11 @@ export class Swarm {
           text,
           batch.flatMap((w) => w.images ?? []),
         );
-        const failed = agent.state.messages.at(-1);
-        if (this.active && failed?.role === "assistant" && agent.state.errorMessage && isContextOverflow(failed)) {
-          // The failed reply isn't in the board's context. Compact there and retry the request once.
-          this.overflowed.add(m.name);
-          agent.state.messages = this.visible(m, agent.state.messages);
-          await agent.continue();
-        }
+        agent = await this.recover(m, agent);
         if (!this.active || agent.signal?.aborted || this.board.members.get(m.name)?.state === "killed") return;
         if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
         const last = agent.state.messages.at(-1);
-        if (!observer(m.name) && last?.role === "assistant" && !this.board.posts.slice(before).some((p) => p.author === m.name)) {
+        if (!observer(m.name) && last?.role === "assistant" && !this.board.posts.slice(before).some((p) => p.author === m.name && !this.notices.has(p.id))) {
           const reply = last.content
             .filter((p) => p.type === "text")
             .map((p) => p.text)
@@ -689,10 +691,11 @@ export class Swarm {
       m.error = e instanceof Error ? e.message : String(e);
       this.ctx.ui.notify(`@${m.name} paused: ${m.error.replace(/\p{Cc}/gu, " ")}`, "error");
       if (!observer(m.name) && !privateMessage)
-        this.post(m.name, "@coordinator Paused after an error. Check the member details before retrying.", "failed");
+        this.post(m.name, `@coordinator ${this.pauseReason(m)}`, "failed");
     } finally {
       this.inbox.delete(m.name);
       this.overflowed.delete(m.name);
+      this.retryAt.delete(m.name);
       if (this.active && this.board.members.get(m.name)?.state !== "killed") {
         if (m.state === "working") m.state = "waiting";
         m.activity = "";
@@ -707,6 +710,99 @@ export class Swarm {
           });
         }
       }
+    }
+  }
+
+  private settings() {
+    return SettingsManager.inMemory(this.pi.getSettings());
+  }
+
+  private pauseReason({ model, error = "" }: Member) {
+    const kind = limitKind(error);
+    if (kind === "quota") return `Paused: ${model} reached its usage limit. Waking this worker won't help until the limit resets. Switch its model if the user agrees.`;
+    if (kind === "busy") return `Paused: ${model} stayed busy or unreachable after several retries. Try again later, or switch its model if the user agrees.`;
+    return "Paused after an error. Check the member details before retrying.";
+  }
+
+  private fallback(m: Member, tried: Set<string>) {
+    return m.models?.find((id) => !tried.has(id) && id !== m.model && !this.limits.isExhausted(id));
+  }
+
+  /** Continues a turn that a provider ended with an error: compacts, waits or moves to a fallback model. */
+  private async recover(m: Member, agent: Agent) {
+    const tried = new Set<string>();
+    let attempts = 0;
+    let compacted = false;
+    let progress = -1;
+    for (;;) {
+      const failed = agent.state.messages.at(-1);
+      if (!this.active || this.board.members.get(m.name)?.state === "killed") return agent;
+      if (failed?.role !== "assistant" || failed.stopReason !== "error") return agent;
+      // A turn can run for many requests. Count only failures without a success in between.
+      const length = this.board.history.get(m.name)?.length ?? 0;
+      if (length > progress) {
+        attempts = 0;
+        compacted = false;
+        tried.clear();
+      }
+      progress = length;
+      const message = failed.errorMessage ?? "";
+      // Drop only the failed reply, so a retry repeats the exact request and keeps its prompt cache.
+      agent.state.messages = agent.state.messages.slice(0, -1);
+      const giveUp = () => {
+        agent.state.messages = [...agent.state.messages, failed];
+        return agent;
+      };
+      if (isContextOverflow(failed)) {
+        if (compacted) return giveUp();
+        compacted = true;
+        this.overflowed.add(m.name);
+      } else {
+        const next = this.fallback(m, tried);
+        const known = !!next && this.limits.isExhausted(m.model);
+        const kind = known ? "quota" : limitKind(message);
+        if (!kind) return giveUp();
+        const retry = this.settings().getRetrySettings();
+        if (kind === "busy" && retry.enabled && attempts < retry.maxRetries) {
+          const delay = retryDelayMs(retry, ++attempts);
+          if (isThrottled(message)) this.limits.hold(failed.provider, delay);
+          else this.retryAt.set(m.name, Date.now() + delay);
+        } else {
+          if (!known) this.limits.exhaust(m.model, kind);
+          if (!next) return giveUp();
+          tried.add(m.model);
+          attempts = 0;
+          agent = this.switchModel(m, next, kind === "quota" ? "usage limit reached" : "busy or unreachable");
+        }
+      }
+      await agent.continue();
+    }
+  }
+
+  private switchModel(m: Member, next: string, reason: string) {
+    const text = `Switched from ${m.model} to ${next}: ${reason}.`;
+    m.model = next;
+    const agent = this.createAgent(m);
+    agent.state.tools = this.workerTools(m);
+    this.agents.set(m.name, agent);
+    this.board.update(m);
+    this.ctx.ui.notify(`@${m.name}: ${text}`, "warning");
+    // No mention: the coordinator reads it with the next report instead of spending a turn on it.
+    if (!observer(m.name)) this.notices.add(this.board.post(m.name, text).post.id);
+    return agent;
+  }
+
+  private async waitForProvider(m: Member, provider: string, signal?: AbortSignal) {
+    await this.limits.wait(provider, this.retryAt.get(m.name) ?? 0, signal, (ms) => {
+      m.activity = `Provider busy, retrying in ${Math.ceil(ms / 1000)}s`;
+      this.changed();
+    });
+    this.retryAt.delete(m.name);
+    // Another worker found out first. Fail here instead of sending a request that can't succeed.
+    if (this.limits.isExhausted(m.model) && this.fallback(m, new Set())) throw new Error("Model usage limit reached");
+    if (m.activity.startsWith("Provider busy")) {
+      m.activity = "Thinking";
+      this.changed();
     }
   }
 
@@ -754,7 +850,7 @@ export class Swarm {
     const overflow = this.overflowed.delete(m.name);
     if (!overflow && this.compactionFailed.has(m.name)) return false;
     // Let Pi resolve its own settings, including limits set per model.
-    const settings = SettingsManager.inMemory(this.pi.getSettings()).getCompactionSettings(model);
+    const settings = this.settings().getCompactionSettings(model);
     const history = board.history.get(m.name) ?? [];
     const previous = board.compactions.get(m.name);
     const before = contextTokens(history, previous);
@@ -773,7 +869,7 @@ export class Swarm {
       });
       const models = [...configured, model].filter((found) => found !== undefined);
       const result = await summarize(history.slice(from, cut), previous?.summary, models,
-        (model, context, opts) => this.ctx.modelRegistry.streamSimple(model, context, opts), signal);
+        (model, context, opts) => this.ctx.modelRegistry.streamSimple(model, context, opts), signal, this.settings().getRetrySettings());
       signal?.throwIfAborted();
       if (!this.active || board.members.get(m.name)?.state === "killed") return false;
       const compaction = { summary: result.summary, from: cut, at: history.length, time: Date.now() };
@@ -802,6 +898,7 @@ export class Swarm {
     const agent: Agent = new Agent({
       // Runs before every request, so a long turn can compact between two tool calls.
       prepareRequest: async ({ context, model }, signal) => {
+        await this.waitForProvider(m, model.provider, signal);
         if (!(await this.compactIfNeeded(m, model, signal))) return undefined;
         const messages = this.visible(m, context.messages);
         agent.state.messages = messages;
