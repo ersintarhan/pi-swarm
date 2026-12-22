@@ -11,13 +11,14 @@ SIZE LIMIT. This overrides any instruction above to preserve all previous inform
 - Keep complete: open work, blockers, unanswered questions and who must answer them, and every instruction or limit from the user or coordinator.
 - Name the files changed, the branch, and any commit or uncommitted state that others depend on.
 - Give the exact command and result of checks that ran. Call work done only when a result shows it.
+- Long tool results are cut to their beginning in the conversation above, but the worker saw them whole. Never report a read or command as partial or unfinished because of that. If the worker acted on a result, treat it as read.
 - Cite board posts by #id. They can be read again with read_board, so do not repeat them.
 - Leave out what was replaced and details that can be read again from a file.`;
 
 export type Compaction = { summary: string; from: number; at: number; time: number };
 
 export function summaryMessage({ summary, time }: Compaction): AgentMessage {
-  const text = `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${summary}\n</summary>`;
+  const text = `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${summary}\n</summary>\n\nThe messages below are newer. Where they differ from the summary, they are right.`;
   return { role: "user", content: [{ type: "text", text }], timestamp: time };
 }
 

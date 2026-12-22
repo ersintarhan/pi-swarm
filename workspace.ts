@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
@@ -19,8 +19,12 @@ export function copiesRoot() {
 // Kept beside each copy, so cleanup never depends on a path taken from a session file.
 type Owner = { source: string; branch?: string; pid: number; time: number };
 const ownerFile = (dest: string) => `${dest}.json`;
-const saveOwner = (dest: string, owner: Omit<Owner, "pid" | "time">) =>
-  writeFile(ownerFile(dest), JSON.stringify({ ...owner, pid: process.pid, time: Date.now() }), { mode: 0o600 });
+async function saveOwner(dest: string, owner: Omit<Owner, "pid" | "time">) {
+  // Another session may read this at any moment, so never leave it half written.
+  const draft = `${ownerFile(dest)}.${process.pid}.tmp`;
+  await writeFile(draft, JSON.stringify({ ...owner, pid: process.pid, time: Date.now() }), { mode: 0o600 });
+  await rename(draft, ownerFile(dest));
+}
 
 async function readOwner(dest: string): Promise<Owner | undefined> {
   try {

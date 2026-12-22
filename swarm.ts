@@ -151,6 +151,7 @@ export class Swarm {
   agents = new Map<string, Agent>();
   private inbox = new Map<string, Wake[]>();
   private runs = new Set<Promise<void>>();
+  private claims?: Promise<unknown>;
   private overflowed = new Set<string>();
   private compactionFailed = new Set<string>();
   private narrating?: Promise<void>;
@@ -258,6 +259,7 @@ export class Swarm {
     const idle = Promise.allSettled([...this.runs, this.narrating]).then(() => true);
     // A command that ignores the abort may still be writing. The next swarm cleans up instead.
     if (!(await Promise.race([idle, timers.setTimeout(5000, false, { ref: false })]))) return;
+    await this.claims; // A claim that lands later would leave its marker behind.
     const kept: string[] = [];
     for (const { cwd } of this.board.members.values()) {
       const result = await removeCopy(cwd).catch(() => undefined);
@@ -311,7 +313,7 @@ export class Swarm {
     // Restoring history must not spend tokens until the user resumes work.
     this.alerted = true;
     if (this.active) {
-      for (const m of this.board.roster) if (m.state !== "killed") void claimCopy(m.cwd).catch(() => {});
+      this.claims = Promise.allSettled(this.board.roster.filter((m) => m.state !== "killed").map((m) => claimCopy(m.cwd)));
       this.refreshOverview();
       this.watch();
     }

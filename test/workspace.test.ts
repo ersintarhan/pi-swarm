@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,21 +164,28 @@ test("a removed copy comes back with its commits when its worker resumes", async
 test("stopping a swarm removes finished copies and names the ones with work", async (t) => {
   const { src } = await repo(t);
   const notes: string[] = [];
+  const saved: unknown[] = [];
   const model = { provider: "mock", id: "one" };
-  const s = new Swarm({ appendEntry() {}, getSettings: () => ({}) } as unknown as ExtensionAPI, {
+  const create = () => new Swarm({ appendEntry: (_: string, data: unknown) => saved.push(data), getSettings: () => ({}) } as unknown as ExtensionAPI, {
     model, mode: "print", hasUI: false, cwd: src, scopedModels: [], isProjectTrusted: () => false,
     ui: { notify: (text: string) => notes.push(text) },
-    sessionManager: { getBranch: () => [] },
+    sessionManager: { getBranch: () => saved.map((data) => ({ type: "custom", customType: "pi-swarm-v1", data })) },
     modelRegistry: { getAvailable: () => [model], streamSimple() { throw new Error("offline"); } },
   } as unknown as ExtensionContext);
-  s.start("goal");
-  for (const name of ["clean", "dirty"]) await s.manage({ action: "add", name, brief: "work", isolated: true });
-  await s.waitForWorkers();
+  const first = create();
+  first.start("goal");
+  for (const name of ["clean", "dirty"]) await first.manage({ action: "add", name, brief: "work", isolated: true });
+  await first.waitForWorkers();
+  first.stop();
+  // Stopping right after a resume must not race the claim made while restoring.
+  const s = create();
+  s.restore();
   const [clean, dirty] = ["clean", "dirty"].map((name) => s.member(name).cwd);
   t.after(() => rm(dirty, { recursive: true, force: true }));
-  await writeFile(join(dirty, "new"), "work");
+  writeFileSync(join(dirty, "new"), "work");
   s.stop();
   await s.removeCopies();
+  assert.deepEqual([existsSync(`${clean}.json`), existsSync(`${dirty}.json`)], [false, true]);
   assert.deepEqual([existsSync(clean), existsSync(dirty)], [false, true]);
   assert.ok(notes.some((note) => note.includes(dirty) && !note.includes(clean)));
 });
