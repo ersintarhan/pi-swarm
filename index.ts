@@ -490,6 +490,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
         activate(false);
         if (!ctx.isIdle()) ctx.abort();
         refresh?.();
+        await swarm.removeCopies();
         return stopWeb(ctx, false);
       }
       if (!swarm.active) {

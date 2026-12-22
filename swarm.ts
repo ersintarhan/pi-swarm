@@ -11,7 +11,7 @@ import { Board, formatPost, observer, stages, type BoardEvent, type Member, type
 import { contextTokens, cutIndex, summarize } from "./compact.ts";
 import { loadConfig, roleConfig, type RoleModels } from "./config.ts";
 import { buildOverview, overviewDir, overviewWorkers, writeOverview, type Overview } from "./overview.ts";
-import { workingCopy, cleanCopy } from "./workspace.ts";
+import { claimCopy, removeCopy, reviveCopy, sweepCopies, workingCopy } from "./workspace.ts";
 
 const inspect = ["read", "ls", "find", "grep"];
 export const mutations = ["bash", "edit", "write"];
@@ -244,6 +244,26 @@ export class Swarm {
     this.board.record({ type: "start", id: crypto.randomUUID(), goal, title: goal.replace(/\s+/g, " ").slice(0, 52) });
     this.board.update(this.newMember("coordinator", goal));
     this.watch();
+    void sweepCopies().then((kept) => this.reportKept("Older swarm working copies need your decision", kept), () => {});
+  }
+
+  private reportKept(title: string, kept: string[]) {
+    if (!kept.length) return;
+    const more = kept.length > 5 ? [`…and ${kept.length - 5} more`] : [];
+    this.ctx.ui.notify([`${title}:`, ...kept.slice(0, 5), ...more].join("\n"), "warning");
+  }
+
+  /** After stop: removes this team's finished working copies and names the ones that still hold work. */
+  async removeCopies() {
+    const idle = Promise.allSettled([...this.runs, this.narrating]).then(() => true);
+    // A command that ignores the abort may still be writing. The next swarm cleans up instead.
+    if (!(await Promise.race([idle, timers.setTimeout(5000, false, { ref: false })]))) return;
+    const kept: string[] = [];
+    for (const { cwd } of this.board.members.values()) {
+      const result = await removeCopy(cwd).catch(() => undefined);
+      if (result && !result.removed) kept.push(result.note);
+    }
+    this.reportKept("Swarm working copies kept", kept);
   }
 
   private watch() {
@@ -291,6 +311,7 @@ export class Swarm {
     // Restoring history must not spend tokens until the user resumes work.
     this.alerted = true;
     if (this.active) {
+      for (const m of this.board.roster) if (m.state !== "killed") void claimCopy(m.cwd).catch(() => {});
       this.refreshOverview();
       this.watch();
     }
@@ -413,7 +434,7 @@ export class Swarm {
       agent?.abort();
       await agent?.waitForIdle();
       this.agents.delete(name);
-      const note = await cleanCopy(m, this.ctx.cwd).catch((e) => String(e));
+      const note = await removeCopy(m.cwd).then((result) => result?.note, (e) => String(e));
       return `Killed @${name}. ${note ?? (m.cwd === this.ctx.cwd ? "" : `Preserved ${m.cwd}`)}`;
     }
     if (!/^[a-z][a-z0-9_-]{0,30}$/.test(name) || ["all", "name", "mention", "username", "worker-name"].includes(name))
@@ -621,6 +642,8 @@ export class Swarm {
     let privateMessage = !!queue[0].private;
     this.compactionFailed.delete(m.name);
     try {
+      if (m.branch && await reviveCopy(m.cwd, m.branch, this.ctx.cwd))
+        queue[0].text += `\n\n(Your working copy was clean and had been removed. It is back on branch ${m.branch}; check git log and git status before relying on earlier state.)`;
       const agent = this.agents.get(m.name) ?? this.createAgent(m);
       this.agents.set(m.name, agent);
       while (this.active && queue.length && this.board.members.get(m.name)?.state === "working") {
