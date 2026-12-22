@@ -34,6 +34,7 @@ function fixture(t: TestContext, replies: (ToolCall | string | Error)[] = [], ex
     cwd: process.cwd(),
     scopedModels: [],
     isIdle: () => true,
+    isProjectTrusted: () => false,
     ui: { notify() {} },
     sessionManager: { getBranch: () => saved.map((data) => ({ type: "custom", customType: "pi-swarm-v1", data })) },
     modelRegistry: {

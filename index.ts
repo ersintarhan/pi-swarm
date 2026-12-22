@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, Editor, Text, isKeyRelease, parseKey, truncateToWidth } from "@earendil-works/pi-tui";
 import type { BoardEvent } from "./board.ts";
+import { describeRoles, loadConfig } from "./config.ts";
 import { openDiff } from "./diff.ts";
 import { Swarm, assignFirst, boardTools, bundledSkill, mutations, workspaceTools } from "./swarm.ts";
 import { BoardView, clean, tray, trayMembers } from "./ui.ts";
@@ -579,7 +580,14 @@ export default function swarmExtension(pi: ExtensionAPI) {
       ctx.mode === "tui"
         ? "In the initial launch reply, mention /swarm board (alt+s) to open the live board."
         : "This is headless: do not suggest UI commands.";
-    event.systemPromptOptions.sections.swarm = `${coordinatorSkill}\n${hint}`;
+    let roles = "";
+    try {
+      roles = describeRoles(loadConfig(ctx).models);
+    } catch (error) {
+      // Adding a worker reports the same problem to the coordinator.
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+    }
+    event.systemPromptOptions.sections.swarm = [coordinatorSkill, hint, roles].filter(Boolean).join("\n");
   });
   pi.on("message_end", (event) => {
     if (

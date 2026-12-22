@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { describeRoles, loadConfig, roleConfig } from "../config.ts";
+import { Swarm } from "../swarm.ts";
+
+async function fixture(t: TestContext, global?: unknown, project?: unknown, trusted = true) {
+  const root = await mkdtemp(join(tmpdir(), "pi-swarm-config-"));
+  const agentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = root;
+  t.after(async () => {
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await rm(root, { recursive: true, force: true });
+  });
+  const cwd = join(root, "project");
+  await mkdir(join(cwd, ".pi"), { recursive: true });
+  const text = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
+  if (global !== undefined) await writeFile(join(root, "swarm.json"), text(global));
+  if (project !== undefined) await writeFile(join(cwd, ".pi", "swarm.json"), text(project));
+  return { root, cwd, isProjectTrusted: () => trusted };
+}
+
+function swarm(t: TestContext, base: Awaited<ReturnType<typeof fixture>>) {
+  const model = { provider: "mock", id: "session" };
+  const ctx = {
+    ...base, model, thinkingLevel: "high", mode: "print", hasUI: false, scopedModels: [], ui: { notify() {} },
+    sessionManager: { getBranch: () => [] },
+    modelRegistry: {
+      getAvailable: () => [model, ...["a", "b", "cheap"].map((id) => ({ provider: "mock", id }))],
+      streamSimple() { throw new Error("offline"); },
+    },
+  } as unknown as ExtensionContext;
+  const s = new Swarm({ appendEntry() {}, getSettings: () => ({}) } as unknown as ExtensionAPI, ctx);
+  t.after(() => s.stop());
+  s.start("goal");
+  const picked = (name: string) => [s.member(name).model, s.member(name).level];
+  return { s, picked };
+}
+
+test("project roles override global ones field by field, only when trusted", async (t) => {
+  const global = { models: { default: { model: "mock/a", thinking: "low" }, verifier: { model: "mock/a", thinking: "high" } } };
+  const project = { models: { verifier: { model: "mock/b" } } };
+  const ctx = await fixture(t, global, project);
+  assert.deepEqual(loadConfig(ctx).models.verifier, { model: "mock/b", thinking: "high" });
+  assert.deepEqual(loadConfig(ctx).models.default, { model: "mock/a", thinking: "low" });
+  assert.deepEqual(loadConfig({ ...ctx, isProjectTrusted: () => false }).models, global.models);
+});
+
+test("the longest matching role wins and inherits missing fields from default", () => {
+  const models = { default: { model: "m/a", thinking: "low" }, test: { model: "m/b" }, "test-api": { model: "m/c" } } as const;
+  assert.deepEqual(roleConfig(models, "test-2"), { model: "m/b", thinking: "low" });
+  assert.deepEqual(roleConfig(models, "test-api-1"), { model: "m/c", thinking: "low" });
+  assert.deepEqual(roleConfig(models, "tester"), { model: "m/a", thinking: "low" });
+  assert.deepEqual(roleConfig({}, "tester"), {});
+  assert.match(describeRoles(models), /test \(m\/b\).*test-api \(m\/c\)/);
+  assert.equal(describeRoles({ default: { model: "m/a" }, monitor: {} }), "");
+});
+
+test("missing files are fine; broken ones name the file", async (t) => {
+  assert.deepEqual(loadConfig(await fixture(t)), { models: {}, compactionModels: [] });
+  for (const bad of ["{", { models: { a: { thinking: "huge" } } }, { model: {} }, { models: { a: { model: "no-provider" } } }]) {
+    const ctx = await fixture(t, bad);
+    assert.throws(() => loadConfig(ctx), /swarm\.json/);
+  }
+});
+
+test("workers, groups and monitor use their roles; an explicit model wins", async (t) => {
+  const { s, picked } = swarm(t, await fixture(t, {
+    models: { verifier: { model: "mock/a", thinking: "medium" }, monitor: { model: "mock/cheap", thinking: "off" } },
+  }));
+  await s.manage({ action: "add", name: "verifier", count: 2, brief: "check" });
+  await s.manage({ action: "add", name: "parser", brief: "write" });
+  await s.manage({ action: "add", name: "verifier-docs", brief: "check", model: "mock/b" });
+  await s.waitForWorkers();
+  assert.deepEqual(picked("verifier-2"), ["mock/a", "medium"]);
+  assert.deepEqual(picked("monitor"), ["mock/cheap", "off"]);
+  assert.deepEqual(picked("parser"), ["mock/session", "high"]);
+  assert.deepEqual(picked("verifier-docs"), ["mock/b", "medium"]);
+});
+
+test("an unavailable configured model stops the add before any worker exists", async (t) => {
+  const { s } = swarm(t, await fixture(t, { models: { monitor: { model: "mock/gone" } } }));
+  await assert.rejects(s.manage({ action: "add", name: "parser", brief: "write" }), /swarm\.json model for @monitor.*mock\/gone/);
+  assert.deepEqual([...s.board.members.keys()], ["coordinator"]);
+});

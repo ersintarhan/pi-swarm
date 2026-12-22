@@ -8,6 +8,7 @@ import { stripFrontmatter, type ExtensionAPI, type ExtensionContext, type Extens
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { Board, formatPost, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
+import { loadConfig, roleConfig, type RoleModels } from "./config.ts";
 import { buildOverview, overviewDir, overviewWorkers, writeOverview, type Overview } from "./overview.ts";
 import { workingCopy, cleanCopy } from "./workspace.ts";
 
@@ -62,7 +63,7 @@ const manageSchema = Type.Object({
   name: Type.Optional(Type.String({ description: "Worker name or numbered group prefix, no @" })),
   brief: Type.Optional(Type.String({ description: "Public assignment: scope, boundaries, acceptance and handoff" })),
   count: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
-  model: Type.Optional(Type.String({ description: "provider/id from models, default current" })),
+  model: Type.Optional(Type.String({ description: "provider/id from models, default configured role or current" })),
   fork: Type.Optional(Type.String({ description: "Copy conversation of this waiting member" })),
   isolated: Type.Optional(Type.Boolean({ description: "Create a separate working copy" })),
   readOnly: Type.Optional(Type.Boolean()),
@@ -322,6 +323,23 @@ export class Swarm {
     };
   }
 
+  // Resolves before anything is created, so a bad entry never leaves a half-built team.
+  private configured(roles: RoleModels, name: string, model?: string): Partial<Pick<Member, "model" | "level">> {
+    const role = roleConfig(roles, name);
+    const id = model ?? role.model;
+    let chosen;
+    try {
+      chosen = id ? this.resolveModel(id) : undefined;
+    } catch (e) {
+      if (model) throw e;
+      throw new Error(`swarm.json model for @${name}: ${e instanceof Error ? e.message : e}`);
+    }
+    return {
+      ...(chosen && { model: `${chosen.provider}/${chosen.id}` }),
+      ...(role.thinking && { level: role.thinking }),
+    };
+  }
+
   private models() {
     return this.ctx.scopedModels.length
       ? this.ctx.scopedModels.map((s) => s.model)
@@ -402,7 +420,8 @@ export class Swarm {
     if (name === "narrator") {
       if (args.fork || args.count || args.isolated || brief || model || this.board.members.has(name))
         throw new Error('Add the narrator once with only action "add" and name "narrator".');
-      const narrator = this.newMember(name, "Summarize public progress for the Overview.");
+      const settings = this.configured(loadConfig(this.ctx).models, name);
+      const narrator = Object.assign(this.newMember(name, "Summarize public progress for the Overview."), settings);
       narrator.narrator = true;
       this.board.update(narrator);
       this.requestNarration();
@@ -411,21 +430,19 @@ export class Swarm {
     if (!brief?.trim() || Buffer.byteLength(brief) > 9200) throw new Error("Provide a brief of 1–9200 bytes");
     this.board.recipients(brief);
     if (this.board.tasks.length + count > 12) throw new Error("Maximum 12 live workers plus monitor");
-    if (model) this.resolveModel(model);
     const fork = args.fork ? this.member(args.fork) : undefined;
     if (fork && fork.name !== "coordinator" && fork.state === "working")
       throw new Error("Wait for the source worker to park before forking");
     const names = Array.from({ length: count }, (_, i) => (count === 1 ? name : `${name}-${i + 1}`));
     if (this.board.roster.some((m) => [name, ...names].some((n) => m.name === n || m.group === n)))
       throw new Error("Name already used. Killed names cannot be reused.");
+    const roles = loadConfig(this.ctx).models;
+    const settings = new Map(names.map((worker) => [worker, this.configured(roles, worker, model)]));
+    const monitorSettings = this.board.members.has("monitor") ? {} : this.configured(roles, "monitor");
     const lines: string[] = [];
     for (const worker of names) {
       signal?.throwIfAborted();
-      const m = this.newMember(worker, brief);
-      if (model) {
-        const chosen = this.resolveModel(model);
-        m.model = `${chosen.provider}/${chosen.id}`;
-      }
+      const m = Object.assign(this.newMember(worker, brief), settings.get(worker));
       m.group = count > 1 ? name : undefined;
       m.readOnly = args.readOnly;
       if (args.isolated) Object.assign(m, await workingCopy(this.ctx.cwd, worker));
@@ -449,6 +466,7 @@ export class Swarm {
         "monitor",
         "Monitor for stalls. Stay asleep unless the entire swarm goes quiet before completion.",
       );
+      Object.assign(monitor, monitorSettings);
       this.board.update(monitor);
       lines.push(this.assign(monitor));
     }

@@ -92,6 +92,24 @@ The detail view shows the assignment, available tools, and visible messages and 
 - **Privacy.** Board posts and worker conversations are saved in the Pi session. Direct messages are not encrypted or access-isolated. Switching models or explicitly forking a conversation can carry that worker’s history, including private messages. Do not send secrets.
 - **Capacity.** Up to 12 workers can join, in addition to the coordinator, monitor and optional narrator. A model error pauses a worker instead of automatically retrying. Model context limits and quotas still apply.
 
+## Models by role
+
+Set defaults in `~/.pi/agent/swarm.json`. A trusted project’s `.pi/swarm.json` overrides it field by field for each role. Both files are optional and are read each time a member is added, so no `/reload` is needed.
+
+```json
+{
+  "models": {
+    "default": { "model": "provider/model-id", "thinking": "medium" },
+    "verifier": { "model": "provider/other-id", "thinking": "high" },
+    "monitor": { "model": "provider/small-id", "thinking": "off" }
+  }
+}
+```
+
+A role applies to the worker with that name and to names that start with it and a hyphen: `verifier` covers `verifier-2` and `verifier-api`. The longest match wins, and missing fields come from `default`, then from the coordinator’s current model and thinking level. `default` also covers `monitor` and `narrator`. The coordinator is told the configured worker roles so it can name workers accordingly.
+
+A model requested for a worker in the task wins over the file. Models must be available in Pi and, if you use scoped models, within that scope; otherwise adding the worker fails with the reason. Existing workers keep their model.
+
 ## Extra tools for all subagents
 
 Add exact Pi tool names to `~/.pi/agent/settings.json` or a trusted project’s `.pi/settings.json`, then run `/reload`. A project list replaces the global list. Omit the setting or use `[]` for the defaults.
