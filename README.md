@@ -112,6 +112,16 @@ A role applies to the worker with that name and to names that start with it and 
 
 A model requested for a worker in the task wins over the file. Models must be available in Pi and, if you use scoped models, within that scope; otherwise adding the worker fails with the reason. Existing workers keep their model.
 
+### Spread workers over several models
+
+A list normally starts every worker on its first model. Add `spread` to share the load between subscriptions:
+
+```json
+{ "models": { "default": { "model": ["provider/model-id", "other/model-id", "third/model-id"], "spread": true } } }
+```
+
+Each new worker starts on the model whose provider has the fewest live workers, skipping models that reached a limit; ties follow the list. This balances workers, not tokens. A worker keeps its model, and the rest of the list are its fallbacks. The coordinator sees the list and can pick from it when a task needs a certain model. `spread` applies only to the list it is written with: a role or project with its own `model` list doesn’t inherit it.
+
 ## Rate limits and fallback models
 
 A busy or unreachable provider is retried with Pi’s own `retry` settings. After a rate limit, all workers on that provider wait together and then continue one after another. Waiting workers still count as working, so the monitor stays quiet.
@@ -122,7 +132,7 @@ A used-up quota isn’t retried. Give a role a list of models in `swarm.json` to
 { "models": { "verifier": { "model": ["provider/model-id", "other/model-id"] } } }
 ```
 
-The same happens when the retries run out. Swarm notes the change on the board and skips the limited model for other workers with a fallback, for 30 minutes after a used-up quota and 5 minutes otherwise. A worker stays on its fallback. Without a list, or for a model you name in the task, the worker pauses and tells the coordinator why. The coordinator’s own model is handled by Pi and never switched.
+The same happens when the retries run out. Swarm notes the change on the board and skips the limited model for other workers with a fallback, for 30 minutes after a used-up quota and 5 minutes otherwise. A worker stays on its fallback. Without a list, or for a model you name that isn’t in it, the worker pauses and tells the coordinator why. The coordinator’s own model is handled by Pi and never switched.
 
 ## Worker compaction
 

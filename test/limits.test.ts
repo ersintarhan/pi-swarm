@@ -123,6 +123,18 @@ test("a spent quota moves to the fallback without waiting, and the team learns f
   assert.deepEqual(requests.slice(2).map((r) => r.model), ["b/two"]);
 });
 
+test("spread skips a model that reached its limit", async (t) => {
+  const { s, add } = await fixture(t, {
+    models: { default: { model: ["a/one", "b/two"], spread: true } },
+    reply: ({ model }) => model === "a/one" ? spent : undefined,
+  });
+  await add("dev");
+  await s.waitForWorkers();
+  assert.equal(s.member("dev").model, "b/two");
+  await add("next");
+  assert.equal(s.member("next").model, "b/two");
+});
+
 test("exhausted retries use the fallback too; every model failing pauses with the reason", async (t) => {
   const { s, add, requests, posts } = await fixture(t, {
     models: { default: { model: ["a/one", "b/two"] } }, reply: ({ model }) => model === "a/one" ? busy : spent,

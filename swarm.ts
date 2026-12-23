@@ -175,6 +175,9 @@ export function boardTools(get: () => Swarm, name = "coordinator"): AgentTool<an
 
 export type Wake = { private?: boolean; text: string; post?: number; images?: ImageContent[] };
 
+/** The list from `first` on, then what came before it, so workers that start apart also fall back apart. */
+const startingAt = (models: string[], first: string) => [...models.slice(models.indexOf(first)), ...models.slice(0, models.indexOf(first))];
+
 const postIds = (wakes: Wake[]) => wakes.flatMap((wake) => wake.post ?? []);
 
 export class Swarm {
@@ -386,20 +389,24 @@ export class Swarm {
   }
 
   // Resolves before anything is created, so a bad entry never leaves a half-built team.
-  private configured(roles: RoleModels, name: string, model?: string): Partial<Pick<Member, "model" | "models" | "level" | "tools" | "skills">> {
+  private configured(roles: RoleModels, name: string, model?: string, load?: string[]): Partial<Pick<Member, "model" | "models" | "level" | "tools" | "skills">> {
     const role = roleConfig(roles, name);
     // "default" equips workers. An observer gets only what its own role lists.
     const { tools, skills } = observer(name) ? roles[name] ?? {} : role;
+    const resolve = (id: string) => {
+      const { provider, id: found } = this.resolveModel(id);
+      return `${provider}/${found}`;
+    };
+    const chosen = model && resolve(model);
     let models: string[];
     try {
-      models = [model ?? role.model ?? []].flat().map((id) => {
-        const { provider, id: found } = this.resolveModel(id);
-        return `${provider}/${found}`;
-      });
+      models = [...new Set([role.model ?? []].flat().map(resolve))];
     } catch (e) {
-      if (model) throw e;
-      throw new Error(`swarm.json model for @${name}: ${e instanceof Error ? e.message : e}`);
+      if (!chosen) throw new Error(`swarm.json model for @${name}: ${e instanceof Error ? e.message : e}`);
+      models = [];
     }
+    if (chosen) models = models.includes(chosen) ? startingAt(models, chosen) : [chosen];
+    else if (role.spread && load && models.length > 1) models = startingAt(models, this.leastUsed(models, load));
     return {
       ...(models.length && { model: models[0] }),
       ...(models.length > 1 && { models }),
@@ -407,6 +414,19 @@ export class Swarm {
       ...(tools && { tools }),
       ...(skills && { skills }),
     };
+  }
+
+  /** Compares providers first, because workers on one provider share its quota. Ties follow the list. */
+  private leastUsed(models: string[], load: string[]) {
+    const provider = (id: string) => id.slice(0, id.indexOf("/"));
+    const usable = models.filter((id) => !this.limits.isExhausted(id));
+    return (usable.length ? usable : models)
+      .map((id) => ({
+        id,
+        shared: load.filter((other) => provider(other) === provider(id)).length,
+        own: load.filter((other) => other === id).length,
+      }))
+      .sort((a, b) => a.shared - b.shared || a.own - b.own)[0].id;
   }
 
   private skills(m: Member) {
@@ -479,9 +499,9 @@ export class Swarm {
     if (action === "model") {
       const m = this.member(name);
       if (!model || m.state === "working") throw new Error("Specify a model and a waiting or paused member");
-      const next = this.resolveModel(model);
-      m.model = `${next.provider}/${next.id}`;
-      m.models = undefined; // An explicit choice replaces the configured fallbacks.
+      const next = this.configured(loadConfig(this.ctx).models, name, model);
+      m.model = next.model!;
+      m.models = next.models; // A choice outside the role's list has no fallbacks.
       this.agents.delete(name);
       this.board.update(m);
       if (name === "narrator") {
@@ -526,7 +546,12 @@ export class Swarm {
     if (this.board.roster.some((m) => [name, ...names].some((n) => m.name === n || m.group === n)))
       throw new Error("Name already used. Killed names cannot be reused.");
     const roles = loadConfig(this.ctx).models;
-    const settings = new Map(names.map((worker) => [worker, this.configured(roles, worker, model)]));
+    const load = this.board.tasks.map((m) => m.model);
+    const settings = new Map(names.map((worker) => {
+      const picked = this.configured(roles, worker, model, load);
+      load.push(picked.model ?? this.newMember(worker, brief).model);
+      return [worker, picked];
+    }));
     const monitorSettings = this.board.members.has("monitor") ? {} : this.configured(roles, "monitor");
     const lines: string[] = [];
     for (const worker of names) {

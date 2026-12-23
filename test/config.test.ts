@@ -23,13 +23,13 @@ async function fixture(t: TestContext, global?: unknown, project?: unknown, trus
   return { root, cwd, isProjectTrusted: () => trusted };
 }
 
-function swarm(t: TestContext, base: Awaited<ReturnType<typeof fixture>>) {
+function swarm(t: TestContext, base: Awaited<ReturnType<typeof fixture>>, more: { provider: string; id: string }[] = []) {
   const model = { provider: "mock", id: "session" };
   const ctx = {
     ...base, model, thinkingLevel: "high", mode: "print", hasUI: false, scopedModels: [], ui: { notify() {} },
     sessionManager: { getBranch: () => [] },
     modelRegistry: {
-      getAvailable: () => [model, ...["a", "b", "cheap"].map((id) => ({ provider: "mock", id }))],
+      getAvailable: () => [model, ...["a", "b", "cheap"].map((id) => ({ provider: "mock", id })), ...more],
       streamSimple() { throw new Error("offline"); },
     },
   } as unknown as ExtensionContext;
@@ -86,4 +86,41 @@ test("an unavailable configured model stops the add before any worker exists", a
   const { s } = swarm(t, await fixture(t, { models: { monitor: { model: "mock/gone" } } }));
   await assert.rejects(s.manage({ action: "add", name: "parser", brief: "write" }), /swarm\.json model for @monitor.*mock\/gone/);
   assert.deepEqual([...s.board.members.keys()], ["coordinator"]);
+});
+
+test("spread starts workers on the least used provider and keeps the rest as fallbacks", async (t) => {
+  const list = ["mock/a", "other/x", "mock/b"];
+  const { s } = swarm(t, await fixture(t, {
+    models: { default: { model: list, spread: true }, verifier: { model: ["mock/cheap", "mock/a"] } },
+  }), [{ provider: "other", id: "x" }]);
+  await s.manage({ action: "add", name: "dev", count: 4, brief: "write" });
+  await s.manage({ action: "add", name: "verifier", count: 2, brief: "check" });
+  const models = (name: string) => s.member(name).models;
+  assert.deepEqual([1, 2, 3, 4].map((i) => s.member(`dev-${i}`).model), ["mock/a", "other/x", "mock/b", "other/x"]);
+  assert.deepEqual(models("dev-2"), ["other/x", "mock/b", "mock/a"]);
+  // A list of its own is an ordered list again, although default spreads.
+  assert.deepEqual([s.member("verifier-1").model, s.member("verifier-2").model], ["mock/cheap", "mock/cheap"]);
+  assert.equal(s.member("monitor").model, "mock/a");
+  // The verifiers count too, because they use the same quota.
+  await s.manage({ action: "add", name: "later", brief: "write" });
+  assert.equal(s.member("later").model, "other/x");
+
+  await s.manage({ action: "add", name: "hard", brief: "write", model: "mock/b" });
+  assert.deepEqual([s.member("hard").model, models("hard")], ["mock/b", ["mock/b", "mock/a", "other/x"]]);
+  await s.manage({ action: "add", name: "outside", brief: "write", model: "mock/cheap" });
+  assert.deepEqual([s.member("outside").model, models("outside")], ["mock/cheap", undefined]);
+  await s.waitForWorkers();
+  await s.manage({ action: "model", name: "outside", model: "other/x" });
+  assert.deepEqual(models("outside"), ["other/x", "mock/b", "mock/a"]);
+});
+
+test("spread belongs to its model list, across roles and files", async (t) => {
+  const ctx = await fixture(t, { models: { default: { model: ["m/a", "m/b"], spread: true, thinking: "low" } } }, { models: { default: { model: ["m/c", "m/d"] } } });
+  assert.deepEqual(loadConfig(ctx).models.default, { model: ["m/c", "m/d"], thinking: "low" });
+  const models = { default: { model: ["m/a", "m/b"], spread: true }, verifier: { model: ["m/c", "m/a"] }, docs: { thinking: "low" } } as const;
+  const roles = models as unknown as Parameters<typeof roleConfig>[0];
+  assert.equal(roleConfig(roles, "verifier").spread, undefined);
+  assert.equal(roleConfig(roles, "docs").spread, true);
+  assert.match(describeRoles(roles), /verifier \(m\/c\), docs\..*docs: m\/a, m\/b; any other name: m\/a, m\/b\./);
+  assert.match(describeRoles({ default: roles.default }), /^Swarm spreads.*any other name: m\/a, m\/b/);
 });
