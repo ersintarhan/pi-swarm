@@ -136,6 +136,12 @@ The worker’s own model writes the summary. To use a cheaper one, add `compacti
 
 If every model fails, the worker continues with its full context and tries again on its next wake or on an overflow.
 
+## Worker checkpoints
+
+Workers can save a finished stage with `checkpoint`: a name and a summary of what is done and what they still need. Older tool output and reasoning is then left out of their requests, without a summary by another model. Their tool calls stay, the detail view keeps everything, and a worker can read its checkpoints again, also after a compaction. Less than about 5K tokens of old output isn’t cleared, because it would cost more in prompt cache than it saves.
+
+A worker whose context grew by 40K tokens without a checkpoint gets a one-line reminder. It decides itself whether a stage is finished.
+
 ## Extra tools for all subagents
 
 Add exact Pi tool names to `~/.pi/agent/settings.json` or a trusted project’s `.pi/settings.json`, then run `/reload`. A project list replaces the global list. Omit the setting or use `[]` for the defaults.

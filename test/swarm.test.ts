@@ -102,7 +102,7 @@ test("numbered group wakes once each; killed names stay retired", async (t) => {
   assert.equal(s.agents.has("monitor"), false);
   assert.deepEqual(
     s.agents.get("fix-1")?.state.tools.map((t) => t.name),
-    ["read_board", "post_to_board", "swarm_wait", "read"],
+    ["read_board", "post_to_board", "swarm_wait", "checkpoint", "read"],
   );
   assert.deepEqual(mentions("don't @fix @fix-1 `@monitor` '@name' test@example.org we're @fix"), ["fix", "fix-1"]);
   assert.throws(() => s.post("coordinator", "@name"), /placeholder/);
@@ -364,10 +364,10 @@ test("worker tools are the role allowlist intersected with Pi callable tools", a
   const inspectors = ["read", "ls", "find", "grep"];
   await s.manage({ action: "add", name: "tester", brief: "Run tests without editing" });
   await s.waitForWorkers();
-  assert.deepEqual(names("tester"), [...boardTools, ...inspectors, "bash", "edit", "write"].sort());
+  assert.deepEqual(names("tester"), [...boardTools, "checkpoint", ...inspectors, "bash", "edit", "write"].sort());
   await s.manage({ action: "add", name: "reader", brief: "Inspect", readOnly: true });
   await s.waitForWorkers();
-  assert.deepEqual(names("reader"), [...boardTools, ...inspectors].sort());
+  assert.deepEqual(names("reader"), [...boardTools, "checkpoint", ...inspectors].sort());
 
   const before = s.board.posts.length;
   s.checkStall(Date.now() + 200_000);
@@ -385,13 +385,13 @@ test("worker tools are the role allowlist intersected with Pi callable tools", a
   s.toolContext = { ...ctx, tools: [inspection[0]] };
   s.wake(s.member("tester"), { text: "Follow up" });
   await s.waitForWorkers();
-  assert.deepEqual(names("tester"), [...boardTools, "read"].sort());
+  assert.deepEqual(names("tester"), [...boardTools, "checkpoint", "read"].sort());
 });
 
 test("swarm.extraTools appends callable plugins to every role without expanding built-in access", async (t) => {
   const shared = ["read_board", "post_to_board", "swarm_wait"];
   const narration = ["read_board", "read_overview", "publish_overview", "swarm_wait"];
-  const reserved = [...shared, ...narration, "swarm", "invoke_subagent", "send_message", "ask_user", "powershell", "codemode"];
+  const reserved = [...shared, ...narration, "checkpoint", "swarm", "invoke_subagent", "send_message", "ask_user", "powershell", "codemode"];
   const extras = [" lookup ", "lookup", "missing", "search", "", null, 42, "read", "bash", "edit", "write", ...reserved];
   const { s } = fixture(t, [], extras);
   const ctx = s.toolContext!;
@@ -401,10 +401,10 @@ test("swarm.extraTools appends callable plugins to every role without expanding 
   await s.manage({ action: "add", name: "dev", count: 2, brief: "Check" });
   await s.waitForWorkers();
   for (const name of ["dev-1", "dev-2"])
-    assert.deepEqual(names(name), [...shared, ...ctx.tools.map((tool) => tool.name), "lookup", "search"]);
+    assert.deepEqual(names(name), [...shared, "checkpoint", ...ctx.tools.map((tool) => tool.name), "lookup", "search"]);
   await s.manage({ action: "add", name: "audit", readOnly: true, fork: "dev-1", brief: "Review" });
   await s.waitForWorkers();
-  assert.deepEqual(names("audit"), [...shared, "read", "lookup", "search"]);
+  assert.deepEqual(names("audit"), [...shared, "checkpoint", "read", "lookup", "search"]);
   s.checkStall(Date.now() + 200_000);
   await s.waitForWorkers();
   assert.deepEqual(names("monitor"), [...shared, "lookup", "search"]);
@@ -415,7 +415,7 @@ test("swarm.extraTools appends callable plugins to every role without expanding 
   s.toolContext = ctx;
   s.wake(s.member("audit"), { private: true, text: "Review again" });
   await s.waitForWorkers();
-  assert.deepEqual(names("audit"), [...shared, "read"]);
+  assert.deepEqual(names("audit"), [...shared, "checkpoint", "read"]);
 });
 
 test("workers use Pi's hooks without Swarm prompts in TUI and headless mode", async (t) => {

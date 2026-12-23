@@ -1,5 +1,6 @@
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { Api, Model, RetryPolicy } from "@earendil-works/pi-ai";
+import { thin } from "./checkpoint.ts";
 import { calculateContextTokens, compact, estimateTokens, findCutPoint, type SessionEntry } from "@earendil-works/pi-coding-agent";
 
 const timeoutMs = 600_000;
@@ -22,18 +23,22 @@ export function summaryMessage({ summary, time }: Compaction): AgentMessage {
   return { role: "user", content: [{ type: "text", text }], timestamp: time };
 }
 
+const estimate = (messages: AgentMessage[]) => messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+
 /** Context size, from the last reported usage. Usage from before a compaction describes the old context. */
 export function contextTokens(history: AgentMessage[], compaction?: Compaction) {
-  let tokens = 0;
-  for (let i = history.length - 1; i >= (compaction?.from ?? 0); i--) {
-    const message = history[i];
-    if (message.role === "assistant" && i >= (compaction?.at ?? 0)) {
-      const used = calculateContextTokens(message.usage);
-      if (used > 0) return used + tokens;
-    }
-    tokens += estimateTokens(message);
+  const from = compaction?.from ?? 0;
+  const tail = history.slice(from);
+  const visible = thin(tail);
+  for (let i = tail.length - 1; i >= (compaction?.at ?? 0) - from; i--) {
+    const message = tail[i];
+    const used = message.role === "assistant" ? calculateContextTokens(message.usage) : 0;
+    if (used <= 0) continue;
+    // A checkpoint since then has cleared part of what that usage counted.
+    const cleared = estimate(thin(tail.slice(0, i + 1))) - estimate(visible.slice(0, i + 1));
+    return Math.max(0, used - cleared) + estimate(visible.slice(i + 1));
   }
-  return tokens + (compaction ? estimateTokens(summaryMessage(compaction)) : 0);
+  return estimate(visible) + (compaction ? estimateTokens(summaryMessage(compaction)) : 0);
 }
 
 /** Index of the first message to keep, or undefined when there is nothing older to summarize. */

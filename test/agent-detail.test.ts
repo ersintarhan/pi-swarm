@@ -69,7 +69,7 @@ test("member detail renders recorded metadata and uses AGY navigation and collap
   assert.match(render(), /main › audit\n○ waiting · 4s · 4 steps/);
   assert.match(render(), new RegExp(`ID: ${id}`));
   assert.match(render(), /Prompt\n +Inspect the assigned file/);
-  assert.match(render(), /Tools\n +read_board, post_to_board, swarm_wait *(?:\n|$)/);
+  assert.match(render(), /Tools\n +read_board, post_to_board, swarm_wait, checkpoint *(?:\n|$)/);
   assert.match(render(), /Trajectory — audit \(4 steps\)/);
   assert.match(render(), /× read\(path: src\/蜂.ts\)/);
   assert.doesNotMatch(render(), /Result preview/);
