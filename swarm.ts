@@ -24,7 +24,7 @@ const reservedTools = new Set([
   "swarm", "read_board", "post_to_board", "swarm_wait", "read_overview", "publish_overview", "checkpoint",
   "codemode", "tool_search", "invoke_subagent", "subagent", "send_message", "ask_user", "manage_task",
 ]);
-export const assignFirst = 'Assign a worker first. Call swarm with action "add", a name and a brief, or mention an existing worker via post_to_board.';
+const assignFirst = 'Assign a worker first. Call swarm with action "add", a name and a brief, or mention an existing worker via post_to_board.';
 
 export function bundledSkill(role: "pi-swarm-coordinator" | "swarm_pane" | "swarm_monitor" | "swarm_narrator") {
   const path = new URL(`./resources/${role}/SKILL.md`, import.meta.url);

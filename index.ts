@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -6,11 +5,9 @@ import { Container, Editor, Text, isKeyRelease, parseKey, truncateToWidth } from
 import type { BoardEvent } from "./board.ts";
 import { describeRoles, loadConfig } from "./config.ts";
 import { openDiff } from "./diff.ts";
-import { Swarm, assignFirst, boardTools, bundledSkill, mutations, workspaceTools } from "./swarm.ts";
+import { Swarm, boardTools, bundledSkill, mutations } from "./swarm.ts";
 import { BoardView, clean, tray, trayMembers } from "./ui.ts";
 import { startWeb, type WebServer } from "./web.ts";
-
-const guardedTools = new Set([...workspaceTools, "powershell"]);
 
 function openBrowser(url: string) {
   const { CI, SSH_CONNECTION, SSH_CLIENT, DISPLAY, WAYLAND_DISPLAY } = process.env;
@@ -63,7 +60,6 @@ function loadCoordinatorSkill(ctx: ExtensionContext): string | undefined {
 
 export default function swarmExtension(pi: ExtensionAPI) {
   let swarm: Swarm;
-  const workerParent = new AsyncLocalStorage<string>();
   let coordinatorSkill: string | undefined;
   let selection = -1;
   let dismissedAt = -1;
@@ -103,7 +99,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
         swarm.toolContext = {
           cwd: ctx.cwd,
           get tools() { return ctx.tools; },
-          executeTool: (...args) => workerParent.run(id, () => ctx.executeTool(...args)),
+          executeTool: (...args) => ctx.executeTool(...args),
         };
         return tool.execute(id, args, signal, onUpdate);
       },
@@ -557,14 +553,6 @@ export default function swarmExtension(pi: ExtensionAPI) {
       ctx.ui.notify(`Sent privately to @${worker.name}`, "info");
     }
     return { action: "handled" };
-  });
-
-  // Covers both direct calls and tools invoked from inside codemode.
-  pi.on("tool_call", (event) => {
-    // Workers from a previous assignment may still be running. Codemode also nests calls.
-    if (event.parentToolCallId && event.parentToolCallId === workerParent.getStore()) return;
-    if (swarm?.needsWorker && guardedTools.has(event.toolName.toLowerCase()))
-      return { block: true, reason: assignFirst };
   });
 
   pi.on("before_agent_start", (event, ctx) => {

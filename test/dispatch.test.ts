@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -56,16 +56,17 @@ async function fixture(t: TestContext, only: boolean, tui: boolean) {
 }
 
 for (const only of [false, true]) {
-  test(`${only ? "codemode-only print" : "direct TUI"}: workspace and finish require the first worker`, async (t) => {
+  test(`${only ? "codemode-only print" : "direct TUI"}: the coordinator can use the workspace before the first worker, but not finish`, async (t) => {
     const { cwd, faux, turn, call, session, warnings } = await fixture(t, only, !only);
     faux.setResponses([
       fauxAssistantMessage("Which file?"), fauxAssistantMessage("Understood."),
       call("swarm", { action: "add", name: "monitor" }), call("swarm", { action: "status" }),
-      call("write", { path: "proof", content: "solo" }), call("read", { path: "proof" }),
-      call("bash", { command: "touch solo" }), call("powershell", { command: "Get-Location" }),
+      call("write", { path: "proof", content: "solo" }), call("read", { path: "spec.md" }),
+      call("bash", { command: "touch solo" }),
       call("swarm", { action: "finish", summary: "solo" }),
       fauxAssistantMessage("Finished."), call("write", { path: "normal", content: "ok" }), fauxAssistantMessage("OK"),
     ]);
+    await writeFile(join(cwd, "spec.md"), "SPEC TEXT");
     await turn("/swarm create proof");
     assert.equal(session.messages.filter((m) => m.role === "assistant").length, 1);
     assert.equal(warnings.length, 1);
@@ -73,16 +74,16 @@ for (const only of [false, true]) {
     await turn("proof");
     await turn("Proceed");
     const results = session.messages.filter((m) => m.role === "toolResult");
-    assert.equal(results.length, 7);
+    assert.equal(results.length, 6);
     assert.match(JSON.stringify(results[1].content), /@coordinator/);
-    for (const result of results.slice(2)) assert.match(JSON.stringify(result.content), /Assign a worker first/);
+    assert.match(JSON.stringify(results[3].content), /SPEC TEXT/);
+    assert.match(JSON.stringify(results[5].content), /Assign a worker first/);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /no worker/i);
     await turn("/swarm stop");
     await turn("Ordinary request");
     const files = await readdir(cwd);
-    assert.ok(files.includes("normal"));
-    assert.ok(!files.includes("proof") && !files.includes("solo"));
+    for (const name of ["proof", "solo", "normal"]) assert.ok(files.includes(name), name);
   });
 }
 
@@ -95,7 +96,6 @@ test("a worker from the previous task retains workspace access while a new /swar
   const coordinator = [
     call("swarm", { action: "add", name: "dev", brief: "write proof" }),
     fauxAssistantMessage("Assigned."),
-    call("write", { path: "solo", content: "coordinator" }),
     fauxAssistantMessage("Pending assignment."),
   ];
   faux.setResponses(Array.from({ length: 6 }, () => async ({ messages }) => {
@@ -113,5 +113,4 @@ test("a worker from the previous task retains workspace access while a new /swar
   await attempted;
   const files = await readdir(cwd);
   assert.ok(files.includes("proof"));
-  assert.ok(!files.includes("solo"));
 });
