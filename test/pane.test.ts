@@ -162,3 +162,26 @@ test("Overview yields to focus and keeps blocked work ahead of less urgent rows"
   view.handleInput("\t");
   assert.match(render(100, 32), /> 🐝 coordinator/);
 });
+
+test("Roster cards keep the model visible after a member has posted", (t) => {
+  const { board, view, render } = fixture(t);
+  render(170, 60); // sets the height; the helper doesn't accept image sequences
+  setCapabilities({ ...getCapabilities(), images: "kitty" });
+  const card = { state: "working", level: "high", model: "anthropic/claude-sonnet-5-6" } as const;
+  board.update({ ...board.members.get("dev")!, ...card });
+  board.update({ ...board.members.get("qa")!, ...card, model: "meta/muse-ember-1.1" });
+  board.posts.find((p) => p.author === "dev")!.time = Date.now() - 29 * 60_000;
+  const roster = (width: number) => {
+    const screen = view.render(width).join("\n").replace(/\x1b_G[^\x1b]*\x1b\\/g, "");
+    return stripVTControlCharacters(screen.slice(screen.indexOf("Roster ·"), screen.indexOf("Posts ·")));
+  };
+  const narrow = roster(170); // 28 columns per card, as with seven members on a wide screen
+  assert.match(narrow, /● working ✉ 29m/);
+  assert.match(narrow, /● working ✉ now/);
+  assert.match(narrow, / sonnet-5-6 \(High\)/);
+  assert.match(narrow, / muse-ember-1\.1 /);
+  assert.doesNotMatch(narrow, /posted|\(…|ember.*…/);
+  const wide = roster(250);
+  assert.match(wide, /● working · posted 29m ago/);
+  assert.match(wide, /claude-sonnet-5-6 \(High\)/);
+});

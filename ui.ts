@@ -95,6 +95,8 @@ const movement: Record<string, number> = {
 };
 const memberModel = (m: Member) =>
   `${flat(m.model.slice(m.model.indexOf("/") + 1))} (${m.level.replace(/^\w/, (c) => c.toUpperCase())})`;
+/** The first text that fits, or the last one. */
+const firstFit = (texts: string[], width: number) => texts.find((text) => visibleWidth(text) <= width) ?? texts.at(-1)!;
 const cardColumns = (width: number) => Math.floor(width / 27);
 
 type Workstream = OverviewView["workstreams"][number];
@@ -384,14 +386,19 @@ export class BoardView {
         const band = Math.floor(i / cols);
         if (m.state !== "killed")
           (images[band] ??= []).push({ col: (i % cols) * cell + 2, color: colorIndex, pose: pose(m), sleeping: m.state === "waiting" });
-        const texts = [name, status, muted([posted, model].filter(Boolean).join(" · "))];
+        const room = cell - 11;
+        // The model has a row of its own. Sharing it with the last post cut the model off.
+        const short = time === undefined ? "" : ` ✉ ${age(time).replace("just ", "").replace(" ago", "")}`;
+        const seen = posted && firstFit([` · ${posted}`, short], room - visibleWidth(status));
+        const brief = model.replace(/^claude-/, "");
+        const texts = [name, status + muted(seen), muted(firstFit([model, brief, brief.replace(/ \([^)]*\)$/, "")], room))];
         for (const [row, text] of texts.entries()) {
           const at = band * height + row;
           const front = row === 0 ? mark + "       " : "         ";
-          body[at] = (body[at] ?? "") + pad(front + fit(text, cell - 11), cell);
+          body[at] = (body[at] ?? "") + pad(front + fit(text, room), cell);
         }
       } else {
-        const note = [posted, model].filter(Boolean).join(" · ");
+        const note = [model, posted].filter(Boolean).join(" · ");
         const icon = w >= 18 ? "🐝 " : "";
         const nameWidth = Math.max(1, Math.min(nameColumns, w - visibleWidth(mark + icon + "  " + status)));
         const label = clip(name, nameWidth, "…");
