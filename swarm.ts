@@ -184,6 +184,7 @@ export class Swarm {
   private limits = new Limits();
   private retryAt = new Map<string, number>();
   private notices = new Set<number>();
+  private publicTurns = new Set<string>();
   private checkpointBase = new Map<string, number>();
   private overflowed = new Set<string>();
   private compactionFailed = new Set<string>();
@@ -690,6 +691,8 @@ export class Swarm {
         const boundary = queue.findIndex((w) => w.private !== queue[0].private);
         const batch = queue.splice(0, boundary < 0 ? queue.length : boundary);
         privateMessage = !!batch[0].private;
+        if (privateMessage) this.publicTurns.delete(m.name);
+        else this.publicTurns.add(m.name);
         this.doneReports.delete(m.name);
         const before = this.board.posts.length;
         const text = batch.map((w) => w.text).join("\n");
@@ -723,6 +726,7 @@ export class Swarm {
         this.post(m.name, `@coordinator ${this.pauseReason(m)}`, "failed");
     } finally {
       this.inbox.delete(m.name);
+      this.publicTurns.delete(m.name);
       this.overflowed.delete(m.name);
       this.retryAt.delete(m.name);
       if (this.active && this.board.members.get(m.name)?.state !== "killed") {
@@ -754,6 +758,22 @@ export class Swarm {
     this.checkpointBase.set(name, tokens);
     if (base === undefined) return;
     return `[Swarm: your context grew by about ${Math.round((tokens - base) / 1000)}K tokens since your last checkpoint. If a stage is finished, save it with checkpoint.]`;
+  }
+
+  /** Hands a working member the board mentions that arrived meanwhile, between two of its requests. */
+  private deliver(m: Member, agent: Agent) {
+    // The final reply of a private turn isn't posted, and that of a public turn is. Keep both kinds apart.
+    const queue = this.inbox.get(m.name);
+    if (!queue?.length || !this.publicTurns.has(m.name)) return;
+    const boundary = queue.findIndex((wake) => wake.private);
+    const batch = queue.splice(0, boundary < 0 ? queue.length : boundary);
+    if (!batch.length) return;
+    this.doneReports.delete(m.name);
+    agent.steer({
+      role: "user",
+      content: [{ type: "text", text: `[Arrived while you were working]\n${batch.map((wake) => wake.text).join("\n")}` }],
+      timestamp: Date.now(),
+    });
   }
 
   private settings() {
@@ -993,6 +1013,9 @@ In longer work, call checkpoint when a stage is finished and its raw output is n
         if (event.toolName !== "swarm_wait" && this.doneReports.delete(m.name)) this.workVersion++;
       }
       if (event.type === "tool_execution_end") m.activity = "Thinking";
+      // Not after a last reply or swarm_wait: those end the turn, and the queue starts the next one.
+      if (event.type === "turn_end" && event.toolResults.length && !event.toolResults.some((r) => r.toolName === "swarm_wait"))
+        this.deliver(m, agent);
       if (event.type === "message_end") {
         const message = event.message;
         if (message.role === "assistant")

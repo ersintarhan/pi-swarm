@@ -50,7 +50,7 @@ Workers default to the current model and share the current workspace. Each uses 
 - **Inspect:** In Roster, `Enter` toggles member details. In Posts, `Space` expands a post. `[` / `]` selects the previous or next post; `f` toggles follow, `p` filters by member, and `z` zooms the current pane. `Esc` goes back; `q` closes the board.
 - **Display:** Kitty graphics support enables pixel bees that flap while working, plus Roster cards when space permits. Other terminals show static bee emoji; narrow views use a compact roster. Swarm titles, briefs, and board posts follow the user’s language, while UI labels remain in English.
 
-Workers can wake one another with public `@member`, `@group`, or `@all` board mentions. If a worker needs a decision, it reports the blocker to `@coordinator` on the board and waits; the coordinator asks the user if needed. After the coordinator marks the task complete, the status row shows **Done** and the team waits without polling the model. Send a follow-up to reuse the team. Reopening a saved Pi session restores the current branch’s history without replaying interrupted tools.
+Workers can wake one another with public `@member`, `@group`, or `@all` board mentions. A worker that is already working sees a mention after its current tool call; your private messages wait until it finishes its turn. If a worker needs a decision, it reports the blocker to `@coordinator` on the board and waits; the coordinator asks the user if needed. After the coordinator marks the task complete, the status row shows **Done** and the team waits without polling the model. Send a follow-up to reuse the team. Reopening a saved Pi session restores the current branch’s history without replaying interrupted tools.
 
 ## Track progress in Overview
 

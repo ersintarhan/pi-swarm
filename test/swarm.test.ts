@@ -880,3 +880,42 @@ test("public plans cover actual workers exactly once, excluding observers", asyn
   await s.manage({ action: "plan", plan });
   assert.deepEqual(s.overview().plan, plan);
 });
+
+test("a working member gets board mentions between tool calls; private messages wait for their own turn", async (t) => {
+  const { s, calls } = fixture(t, [call("read", { path: "package.json" }), "Public result", "Private answer"]);
+  const { executeTool } = s.toolContext!;
+  s.toolContext!.executeTool = async (...args) => {
+    s.post("coordinator", "@dev Check head abc123 instead");
+    s.post("coordinator", "@dev Skip the slow test");
+    s.wake(s.member("dev"), { private: true, text: "SECRET question" });
+    s.post("coordinator", "@dev Later note");
+    return executeTool(...args);
+  };
+  await s.manage({ action: "add", name: "dev", brief: "inspect", readOnly: true });
+  await s.waitForWorkers();
+  const seen = calls.map((c) => JSON.stringify(c.messages));
+  assert.match(seen[1], /Arrived while you were working.*abc123.*Skip the slow test/);
+  assert.doesNotMatch(seen[1], /SECRET|Later note/);
+  assert.match(seen[2], /SECRET/);
+  assert.match(seen[3], /Later note/);
+  assert.equal(seen.at(-1)!.match(/abc123/g)!.length, 1);
+  const own = s.board.posts.filter((p) => p.author === "dev").map((p) => p.body).join();
+  assert.match(own, /Public result/);
+  assert.doesNotMatch(own, /Private answer/);
+  assert.match(JSON.stringify(s.board.history.get("dev")), /abc123/);
+});
+
+test("a mention during swarm_wait starts a new turn instead of being lost", async (t) => {
+  const { s, calls } = fixture(t, [call("swarm_wait"), "Done"]);
+  const wait = s.wait.bind(s);
+  let posted = false;
+  s.wait = (name: string) => {
+    if (!posted) s.post("coordinator", "@dev One more thing");
+    posted = true;
+    return wait(name);
+  };
+  await s.manage({ action: "add", name: "dev", brief: "inspect", readOnly: true });
+  await s.waitForWorkers();
+  assert.equal(calls.length, 2);
+  assert.match(JSON.stringify(calls[1].messages), /One more thing/);
+});
