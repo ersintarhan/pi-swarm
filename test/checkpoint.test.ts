@@ -4,7 +4,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BoardEvent } from "../board.ts";
-import { thin } from "../checkpoint.ts";
+import { markCheckpoints, thin } from "../checkpoint.ts";
 import { contextTokens } from "../compact.ts";
 import { Swarm } from "../swarm.ts";
 
@@ -55,6 +55,38 @@ test("small amounts wait for a later checkpoint, and output of the checkpoint's 
   assert.doesNotMatch(text, /"SEEN x{24000}/);
   const failed = [assistant([["read", {}]]), result(big("A")), assistant([mark]), result("no", { toolName: "checkpoint", isError: true })];
   assert.deepEqual(thin(failed), failed);
+});
+
+test("the prefix before the last two checkpoints stays in Anthropic's prompt cache", () => {
+  const cache = { type: "ephemeral", ttl: "1h" };
+  const request = (history: AgentMessage[]) => {
+    const messages = thin(history).map((message) => message.role === "assistant"
+      ? { role: "assistant", content: message.content.map((part) => part.type === "toolCall" ? { type: "tool_use", id: part.id.replace("|", "_") } : { ...part }) }
+      : { role: "user", content: [{ ...(message as { content: { type: string; text: string }[] }).content[0] }] as { type: string; cache_control?: object }[] });
+    messages.at(-1)!.content[0] = { ...messages.at(-1)!.content[0], cache_control: cache } as never;
+    const payload = { system: [{ type: "text", cache_control: cache }, { type: "text", cache_control: cache }], tools: [{ type: "tool", cache_control: cache }], messages };
+    markCheckpoints(payload, history);
+    const marked = messages.flatMap(({ content }, i) => (content.at(-1) as { cache_control?: object }).cache_control ? [i] : []);
+    const plain = JSON.stringify(messages, (key, value) => key === "cache_control" ? undefined : value);
+    return { marked, messages: JSON.parse(plain) as unknown[], total: JSON.stringify(payload).split('"cache_control"').length - 1, payload };
+  };
+  const stage = (name: string) => [...Array.from({ length: 15 }, () => [assistant([["read", {}]]), result(big(name, 2000))]).flat(), assistant([mark]), saved(name)];
+  const one = stage("one");
+  const first = request(one);
+  assert.deepEqual(first.marked, [29, 31]);
+  const foreign = assistant([mark]);
+  (foreign.content[1] as ToolCall).id = "call|1";
+  const two = [...one, ...stage("two").slice(0, -2), foreign, saved("two")];
+  const second = request(two);
+  assert.deepEqual(second.marked, [29, 61, 63]);
+  assert.equal(second.total, 4);
+  assert.ok(second.payload.system[1].cache_control);
+  // What was cached at the first checkpoint is still the start of the request after the second.
+  assert.deepEqual(second.messages.slice(0, 30), first.messages.slice(0, 30));
+  assert.deepEqual(request([...two, ...stage("three")]).marked, [61, 93, 95]);
+
+  const untouched = request(one.slice(0, 4));
+  assert.deepEqual([untouched.marked, untouched.total], [[3], 4]);
 });
 
 test("the context size drops at a checkpoint before the provider reports it", () => {

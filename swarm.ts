@@ -8,7 +8,7 @@ import { SettingsManager, shouldCompact, stripFrontmatter, type ExtensionAPI, ty
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { Board, formatPost, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
-import { anchorOf, REMIND_TOKENS, thin } from "./checkpoint.ts";
+import { anchorOf, markCheckpoints, REMIND_TOKENS, thin } from "./checkpoint.ts";
 import { contextTokens, cutIndex, summarize } from "./compact.ts";
 import { loadConfig, roleConfig, type RoleModels } from "./config.ts";
 import { isThrottled, limitKind, Limits } from "./limits.ts";
@@ -97,7 +97,7 @@ function tool<S extends TSchema>(
 function checkpointTool(get: () => Swarm, member: string): AgentTool<any> {
   const parameters = Type.Object({
     name: Type.Optional(Type.String({ pattern: "\\S", maxLength: 80, description: "Short name of the finished stage" })),
-    summary: Type.Optional(Type.String({ maxLength: 8000, description: "What is done and decided, files changed, findings and exact values you still need" })),
+    summary: Type.Optional(Type.String({ maxLength: 12000, description: "At most 8000 characters. What is done and decided, files changed, findings and exact values you still need" })),
   });
   return {
     name: "checkpoint",
@@ -322,7 +322,7 @@ export class Swarm {
     this.alerted = true;
     this.refreshOverview();
     this.wake(monitor, {
-      text: "The board has gone quiet for 3 minutes. Read the board and, if a stall is still unresolved, send @coordinator one alert citing the relevant post #ids, the blocker, and the next step. Then wait.",
+      text: "The board has gone quiet for 3 minutes. Read the latest posts and, if a stall is still unresolved, send @coordinator one alert citing the relevant post #ids, the blocker, and the next step. Then wait.",
     });
   }
 
@@ -971,6 +971,10 @@ export class Swarm {
         const messages = this.visible(m, context.messages);
         agent.state.messages = messages;
         return { context: { ...context, messages: [...messages] } };
+      },
+      onPayload: (payload, model) => {
+        if (model.api === "anthropic-messages") markCheckpoints(payload as Parameters<typeof markCheckpoints>[0], agent.state.messages);
+        return payload;
       },
       sessionId: crypto.randomUUID(),
       toolExecution: "sequential",
