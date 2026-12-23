@@ -57,6 +57,7 @@ test("the longest matching role wins and inherits missing fields from default", 
   assert.deepEqual(roleConfig({}, "tester"), {});
   assert.match(describeRoles(models), /test \(m\/b\).*test-api \(m\/c\)/);
   assert.equal(describeRoles({ default: { model: "m/a" }, monitor: {} }), "");
+  assert.match(describeRoles({ frontend: { model: "m/a", skills: ["svelte"] }, docs: { skills: ["prose"] } }), /frontend \(m\/a; skills: svelte\), docs \(skills: prose\)/);
 });
 
 test("missing files are fine; broken ones name the file", async (t) => {

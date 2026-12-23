@@ -7,9 +7,12 @@ import { Value } from "typebox/value";
 
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ThinkingLevel[];
 const modelId = Type.String({ pattern: "^[^/\\s]+/\\S+$" });
+const names = Type.Array(Type.String({ pattern: "\\S" }));
 const roleSchema = Type.Object({
   model: Type.Optional(Type.Union([modelId, Type.Array(modelId, { minItems: 1 })])),
   thinking: Type.Optional(Type.Union(levels.map((level) => Type.Literal(level)))),
+  tools: Type.Optional(names),
+  skills: Type.Optional(names),
 }, { additionalProperties: false });
 const configSchema = Type.Object({
   models: Type.Optional(Type.Record(Type.String(), roleSchema)),
@@ -18,7 +21,7 @@ const configSchema = Type.Object({
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 /** Models after the first are fallbacks, used when the one before reaches a limit. */
-export type RoleConfig = { model?: string | string[]; thinking?: ThinkingLevel };
+export type RoleConfig = { model?: string | string[]; thinking?: ThinkingLevel; tools?: string[]; skills?: string[] };
 export type RoleModels = Record<string, RoleConfig>;
 type SwarmFile = { models?: RoleModels; compaction?: { model?: string | string[] } };
 export type SwarmConfig = { models: RoleModels; compactionModels: string[] };
@@ -69,6 +72,9 @@ export function roleConfig(models: RoleModels, name: string): RoleConfig {
 export function describeRoles(models: RoleModels) {
   const roles = Object.entries(models).filter(([role]) => !["default", "monitor", "narrator"].includes(role));
   if (!roles.length) return "";
-  const list = roles.map(([role, { model }]) => `${role}${model ? ` (${[model].flat()[0]})` : ""}`).join(", ");
-  return `The user configured models for these worker roles: ${list}. Name a worker with that role, or role-suffix such as ${roles[0][0]}-api, and omit model so its configuration applies.`;
+  const list = roles.map(([role, { model, skills }]) => {
+    const details = [...(model ? [[model].flat()[0]] : []), ...(skills?.length ? [`skills: ${skills.join(", ")}`] : [])];
+    return `${role}${details.length ? ` (${details.join("; ")})` : ""}`;
+  }).join(", ");
+  return `The user configured these worker roles: ${list}. Name a worker with that role, or role-suffix such as ${roles[0][0]}-api, and omit model so its configuration applies.`;
 }

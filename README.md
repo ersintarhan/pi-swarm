@@ -50,7 +50,7 @@ Workers default to the current model and share the current workspace. Each uses 
 - **Inspect:** In Roster, `Enter` toggles member details. In Posts, `Space` expands a post. `[` / `]` selects the previous or next post; `f` toggles follow, `p` filters by member, and `z` zooms the current pane. `Esc` goes back; `q` closes the board.
 - **Display:** Kitty graphics support enables pixel bees that flap while working, plus Roster cards when space permits. Other terminals show static bee emoji; narrow views use a compact roster. Swarm titles, briefs, and board posts follow the user’s language, while UI labels remain in English.
 
-Workers can wake one another with public `@member`, `@group`, or `@all` board mentions. A worker that is already working sees a mention after its current tool call; your private messages wait until it finishes its turn. If a worker needs a decision, it reports the blocker to `@coordinator` on the board and waits; the coordinator asks the user if needed. After the coordinator marks the task complete, the status row shows **Done** and the team waits without polling the model. Send a follow-up to reuse the team. Reopening a saved Pi session restores the current branch’s history without replaying interrupted tools.
+Workers can wake one another with public `@member`, `@group`, or `@all` board mentions. Reading the board leaves out what a worker wrote or already received this way. A worker that is already working sees a mention after its current tool call; your private messages wait until it finishes its turn. If a worker needs a decision, it reports the blocker to `@coordinator` on the board and waits; the coordinator asks the user if needed. After the coordinator marks the task complete, the status row shows **Done** and the team waits without polling the model. Send a follow-up to reuse the team. Reopening a saved Pi session restores the current branch’s history without replaying interrupted tools.
 
 ## Track progress in Overview
 
@@ -89,7 +89,7 @@ The detail view shows the assignment, available tools, and visible messages and 
 
 - **Coordinator tools.** With a tool allowlist, allow `swarm`, `post_to_board`, `read_board`, and `swarm_wait`. Pi’s `codemode`-only mode is supported: the coordinator calls Swarm through `codemode` and ends its turn with text to wait. Workers use their own allowed tools. For each explicit `/swarm <task>`, the coordinator must assign a worker (add one or mention an existing one on the board) before using standard workspace tools or calling `finish`.
 - **Default worker tools.** Workers can `read_board`, `post_to_board`, and `swarm_wait`. Their workspace tools come from Pi’s available `read`, `ls`, `find`, `grep`, `bash`, `edit`, and `write` by name, and run through Pi’s tool hooks. Other plugin and MCP tool names are opt-in; if a Pi extension replaces an allowed tool by name, Pi’s replacement applies. Workers cannot message one another privately or delegate further. Read-only workers get just the first four workspace tools. When the user permits it, a verifier who needs to run tests uses the regular worker tools and is instructed not to edit product files. The stall monitor gets just the three board tools, with no user questions or workspace access.
-- **Permissions.** Ordinary file inspection is confined to the worker’s workspace. Swarm adds no approval prompts for commands or writes. If Pi does not block them, they can run, including in non-interactive mode. **A separate working copy is not a sandbox.**
+- **Permissions.** `read`, `ls`, `find` and `grep` are confined to the workspace and the role’s skills for read-only workers. Workers with `bash` can read any file you can. Swarm adds no approval prompts for commands or writes. If Pi does not block them, they can run, including in non-interactive mode. **A separate working copy is not a sandbox.**
 - **Working copies.** Git copies use worktrees and branches, carrying staged, unstaged, and non-ignored untracked files. Non-Git copies are limited to 100,000 entries and 4 GiB. Copies live on disk under `~/.local/state/pi-swarm/worktrees` (or `$XDG_STATE_HOME`), so uncommitted work survives a restart. They are cleaned up when a worker is removed, on `/swarm stop`, and, for ended sessions, when a new swarm starts. Only a Git worktree with no uncommitted or untracked files and no commit outside a branch is removed; ignored files such as build output go with it, and its branch is deleted once merged. Everything else is kept and listed. If a resumed worker’s clean worktree was removed, it is recreated from its branch.
 - **Privacy.** Board posts and worker conversations are saved in the Pi session. Direct messages are not encrypted or access-isolated. Switching models or explicitly forking a conversation can carry that worker’s history, including private messages. Do not send secrets.
 - **Capacity.** Up to 12 workers can join, in addition to the coordinator, monitor and optional narrator. Workers retry busy providers and can move to a fallback model; see [Rate limits](#rate-limits-and-fallback-models). Other model errors pause the worker. Model context limits and quotas still apply.
@@ -143,6 +143,21 @@ If every model fails, the worker continues with its full context and tries again
 Workers can save a finished stage with `checkpoint`: a name and a summary of what is done and what they still need. Older tool output and reasoning is then left out of their requests, without a summary by another model. Their tool calls stay, the detail view keeps everything, and a worker can read its checkpoints again, also after a compaction. Less than about 5K tokens of old output isn’t cleared, because it would cost more in prompt cache than it saves.
 
 A worker whose context grew by 40K tokens without a checkpoint gets a one-line reminder. It decides itself whether a stage is finished.
+
+## Tools and skills by role
+
+A role in `swarm.json` can also list Pi tools and skills:
+
+```json
+{
+  "models": {
+    "default": { "tools": ["web_search", "web_fetch"] },
+    "frontend": { "tools": ["web_search"], "skills": ["svelte-code-writer"] }
+  }
+}
+```
+
+`tools` holds exact Pi tool names and replaces [`swarm.extraTools`](#extra-tools-for-all-subagents) for that role; `[]` gives none. Workers see the name, description and path of each listed skill and read it when it fits; without `skills` they see none. A role’s list replaces the one in `default`, and a project’s list the global one. `monitor` and `narrator` don’t inherit either from `default`. Names that Pi doesn’t have are reported when the worker is added. As with models, changes apply to workers added later.
 
 ## Extra tools for all subagents
 

@@ -14,12 +14,17 @@ export type Member = {
   cwd: string;
   branch?: string;
   readOnly?: boolean;
+  /** Extra Pi tools and skills from the role in swarm.json. */
+  tools?: string[];
+  skills?: string[];
   fork?: string;
   narrator?: boolean;
   state: "working" | "waiting" | "paused" | "killed";
   stage: Stage;
   error?: string;
   cursor: number;
+  /** Posts after the cursor that the member received directly, so read_board doesn't repeat them. */
+  delivered?: number[];
   started: number;
   activity: string;
 };
@@ -72,6 +77,8 @@ export class Board {
   title = "";
   goal = "";
   taskAfter = 0;
+  /** Posts each member has read from the board since its last delivery. */
+  shown = new Map<string, Set<number>>();
   done = false;
   completed = false;
   dispatch: "pending" | "warned" | "assigned" = "pending";
@@ -217,29 +224,49 @@ export class Board {
     return name ? this.posts.filter((p) => p.author === name || p.to.includes(name)) : this.posts;
   }
 
+  /** Unread posts leave out what the member already has; an explicit range or the tail shows everything. */
   read(member: Member, after = member.cursor, limit = 20, latest = false) {
-    const candidates = latest ? this.posts.slice(-limit).reverse() : this.posts.slice(after, after + limit);
-    const page: string[] = [];
+    const unread = !latest && after === member.cursor;
+    const has = (post: Post) => post.author === member.name || !!member.delivered?.includes(post.id);
+    const page: Post[] = [];
+    const omitted: number[] = [];
     let bytes = 0;
-    for (const post of candidates) {
-      const line = formatPost(post);
-      bytes += Buffer.byteLength(line) + 1;
-      if (bytes > 9800) break;
-      page.push(line);
+    let end = after;
+    for (const post of latest ? this.posts.slice(-limit).reverse() : this.posts.slice(after)) {
+      if (unread && has(post)) omitted.push(post.id);
+      else {
+        bytes += Buffer.byteLength(formatPost(post)) + 1;
+        if (page.length === limit || bytes > 9800) break;
+        page.push(post);
+      }
+      end = post.id;
     }
-    if (latest) page.reverse();
-    const start = latest ? this.posts.length - page.length : after;
-    const end = start + page.length;
+    if (latest) {
+      page.reverse();
+      end = this.posts.length;
+    }
+    const start = latest ? end - page.length : after;
     // Jumping ahead may skip chatter but never acknowledge a missed @mention.
-    const skipped = this.posts
-      .slice(member.cursor, start)
-      .find((p) => p.author !== member.name && p.to.includes(member.name));
-    if (page.length) {
+    const skipped = this.posts.slice(member.cursor, start).find((p) => !has(p) && p.to.includes(member.name));
+    if (end > start) {
       member.cursor = Math.max(member.cursor, skipped ? skipped.id - 1 : end);
+      member.delivered = member.delivered?.filter((id) => id > member.cursor);
       this.update(member);
     }
-    if (end < this.posts.length) page.push(`More: read_board(after=${end}).`);
-    if (skipped) page.push(`Unread mention #${skipped.id}: read_board(after=${member.cursor}).`);
-    return page.join("\n") || "No new posts.";
+    this.shown.set(member.name, new Set([...(this.shown.get(member.name) ?? []), ...page.map((post) => post.id)]));
+    const lines = page.map(formatPost);
+    if (!lines.length) lines.push("No new posts.");
+    if (omitted.length) lines.push(`Left out, you wrote or already received them: ${omitted.map((id) => `#${id}`).join(", ")}.`);
+    if (end < this.posts.length) lines.push(unread ? "More: read_board()." : `More: read_board(after=${end}).`);
+    if (skipped) lines.push(`Unread mention #${skipped.id}: read_board(after=${member.cursor}).`);
+    return lines.join("\n");
+  }
+
+  /** Records posts that went straight into the member's conversation. */
+  delivered(member: Member, ids: number[]) {
+    const fresh = ids.filter((id) => id > member.cursor);
+    if (!fresh.length) return;
+    member.delivered = [...(member.delivered ?? []), ...fresh];
+    this.update(member);
   }
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -129,7 +129,7 @@ test("UTF-8 pages and latest never skip an unread mention", async (t) => {
   assert.match(tail, /last/);
   assert.match(tail, /Unread mention #3/);
   assert.equal(m.cursor, 2);
-  assert.match(b.read(m), /after=3/);
+  assert.match(b.read(m), /More: read_board\(\)/);
   assert.equal(m.cursor, 3);
   assert.match(b.read(m), /last/);
   assert.equal(b.read(m), "No new posts.");
@@ -295,6 +295,51 @@ test("workspace reads work but cannot traverse outside the worker directory", as
   const results = s.board.history.get("docs")!.filter((m) => m.role === "toolResult");
   assert.match(JSON.stringify(results[0].content), /@ersintarhan\/pi-swarm/);
   assert.match(JSON.stringify(results[1].content), /Outside worker workspace/);
+});
+
+test("a role's tools and skills reach its workers, also read-only ones, but not the observers", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-swarm-role-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  const skill = join(root, "skills", "svelte");
+  await mkdir(join(cwd, ".pi"), { recursive: true });
+  await mkdir(skill, { recursive: true });
+  await writeFile(join(skill, "SKILL.md"), "SVELTE RULES");
+  await writeFile(join(root, "secret.txt"), "SECRET");
+  await writeFile(join(cwd, ".pi", "swarm.json"), JSON.stringify({ models: {
+    default: { tools: ["search"] },
+    frontend: { tools: ["search", "lookup", "gone", "codemode"], skills: ["svelte", "lost"] },
+  } }));
+  const { s } = fixture(t, [
+    call("read", { path: join(skill, "SKILL.md") }), call("read", { path: join(root, "secret.txt") }), call("swarm_wait"),
+    call("read", { path: join(root, "secret.txt") }),
+  ], ["shared"]);
+  Object.assign(s.ctx, { cwd, isProjectTrusted: () => true });
+  const command = (name: string) => ({ name, description: `About ${name}`, source: "skill", sourceInfo: { path: join(skill, "SKILL.md") } });
+  Object.assign(s.pi, { getCommands: () => [command("skill:svelte"), command("skill:other")] });
+  const ctx = s.toolContext!;
+  s.toolContext = { ...ctx, tools: [...ctx.tools, ...["search", "lookup", "shared", "codemode"].map((name) => ({ ...ctx.tools[0], name }))] };
+  const extras = (name: string) => s.agents.get(name)!.state.tools.map((tool) => tool.name).filter((name) => ["search", "lookup", "shared", "codemode"].includes(name));
+  const prompt = (name: string) => s.agents.get(name)!.state.systemPrompt;
+  const reads = (name: string) => JSON.stringify(s.board.history.get(name)!.filter((m) => m.role === "toolResult"));
+
+  const added = await s.manage({ action: "add", name: "frontend-ui", brief: "Build", readOnly: true });
+  assert.match(added, /Not available for @frontend-ui, check swarm\.json: tool gone, tool codemode, skill lost/);
+  await s.waitForWorkers();
+  assert.deepEqual(extras("frontend-ui"), ["search", "lookup"]);
+  assert.match(prompt("frontend-ui"), /About skill:svelte/);
+  assert.doesNotMatch(prompt("frontend-ui"), /skill:other/);
+  assert.match(reads("frontend-ui"), /SVELTE RULES/);
+  assert.match(reads("frontend-ui"), /Outside worker workspace/);
+
+  assert.doesNotMatch(await s.manage({ action: "add", name: "api", brief: "Build" }), /Not available/);
+  await s.waitForWorkers();
+  assert.deepEqual(extras("api"), ["search"]);
+  assert.doesNotMatch(prompt("api"), /available_skills/);
+  assert.match(reads("api"), /SECRET/);
+  s.checkStall(Date.now() + 200_000);
+  await s.waitForWorkers();
+  assert.deepEqual(extras("monitor"), ["shared"]);
 });
 
 test("paused workers don't retry, monitor wakes once on a stall", async (t) => {
@@ -903,6 +948,41 @@ test("a working member gets board mentions between tool calls; private messages 
   assert.match(own, /Public result/);
   assert.doesNotMatch(own, /Private answer/);
   assert.match(JSON.stringify(s.board.history.get("dev")), /abc123/);
+});
+
+test("a worker sees each board post once, whether it is delivered or read first", async (t) => {
+  const { s, calls } = fixture(t, [call("read", { path: "package.json" }), call("read_board"), call("read", { path: "package.json" }), call("read_board"), "Result", call("read_board")]);
+  const { executeTool } = s.toolContext!;
+  let step = 0;
+  s.toolContext!.executeTool = async (...args) => {
+    if (++step === 1) {
+      s.post("coordinator", "@dev DELIVERED");
+      s.post("coordinator", "GENERAL note");
+    } else {
+      s.post("coordinator", "@dev READ first");
+      assert.match(s.board.read(s.member("dev")), /READ first/);
+      s.post("coordinator", "@dev AFTER reading");
+    }
+    return executeTool(...args);
+  };
+  await s.manage({ action: "add", name: "dev", brief: "BRIEF", readOnly: true });
+  await s.waitForWorkers();
+  const results = () => s.board.history.get("dev")!.flatMap((m) => m.role === "toolResult" && m.toolName === "read_board" ? [JSON.stringify(m.content)] : []);
+  assert.match(results()[0], /GENERAL note/);
+  assert.match(results()[0], /Left out, you wrote or already received them: #1, #3\./);
+  assert.doesNotMatch(results()[0], /BRIEF|DELIVERED/);
+  const last = JSON.stringify(calls.at(-1)!.messages);
+  assert.equal(last.match(/@dev DELIVERED/g)!.length, 1);
+  assert.doesNotMatch(last, /READ first/);
+  assert.equal(last.match(/AFTER reading/g)!.length, 1);
+  assert.match(results()[1], /No new posts\..*#6/);
+
+  // Its own report isn't repeated either, but the history stays readable in full.
+  s.post("coordinator", "@dev NEXT");
+  await s.waitForWorkers();
+  assert.doesNotMatch(results()[2], /Result|NEXT/);
+  assert.match(s.board.read(s.member("dev"), 0), /BRIEF[^]*DELIVERED[^]*Result[^]*NEXT/);
+  assert.equal(s.member("dev").delivered?.length, 0);
 });
 
 test("a mention during swarm_wait starts a new turn instead of being lost", async (t) => {
