@@ -1,6 +1,8 @@
-# pi-swarm-board
+# pi-swarm
 
-[English](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/README.md) · 简体中文
+[English](README.md) · 简体中文
+
+> 本项目是 [pi-swarm-board](https://github.com/marshamonkey25-hue/pi-swarm-board) 的 fork。中文文档沿用上游版本，尚未介绍本 fork 的新功能，请以英文 README 为准。
 
 在 Pi 的当前会话里让多个 worker 并行工作。主对话负责协调；各 worker 使用独立的模型上下文，并在共享看板汇报。无需离开 Pi，就能查看成员的工具调用和 Git 未提交改动。
 
@@ -13,10 +15,10 @@
 已在 Linux 上用 Pi 1.10.0（`@earendil-works`）和 Node.js 26 验证。扩展沿用 Pi 已配置的模型和凭据，无需编译。
 
 ```sh
-pi install npm:@marshamonkey25/pi-swarm-board
+pi install git:github.com/ersintarhan/pi-swarm
 ```
 
-安装后重启 Pi，也可通过 GitHub 安装：`pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.10`。只想试用已发布的包，可以运行 `pi -e npm:@marshamonkey25/pi-swarm-board`。
+安装后重启 Pi。请先移除上游扩展 pi-swarm-board，两者都会注册 `/swarm`。
 
 **试用源码：** 要试用当前源码，在仓库目录执行 `npm ci` 后运行 `pi -e ./index.ts`，不要同时加载已发布的扩展。
 

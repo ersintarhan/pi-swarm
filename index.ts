@@ -55,7 +55,7 @@ function loadCoordinatorSkill(ctx: ExtensionContext): string | undefined {
     return `${bundledSkill("pi-swarm-coordinator")}\n\n${bundledSkill("swarm_pane")}`;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    const message = `Cannot start or resume Swarm: bundled coordinator skill unavailable (${reason}). Reinstall pi-swarm-board.`;
+    const message = `Cannot start or resume Swarm: bundled coordinator skill unavailable (${reason}). Reinstall pi-swarm.`;
     if (ctx.mode === "print" || ctx.mode === "json") console.error(message);
     else ctx.ui.notify(message, "error");
   }

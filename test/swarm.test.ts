@@ -293,7 +293,7 @@ test("workspace reads work but cannot traverse outside the worker directory", as
   await s.manage({ action: "add", name: "docs", brief: "inspect", readOnly: true });
   await s.waitForWorkers();
   const results = s.board.history.get("docs")!.filter((m) => m.role === "toolResult");
-  assert.match(JSON.stringify(results[0].content), /pi-swarm-board/);
+  assert.match(JSON.stringify(results[0].content), /@ersintarhan\/pi-swarm/);
   assert.match(JSON.stringify(results[1].content), /Outside worker workspace/);
 });
 

@@ -1,12 +1,12 @@
 {
-  "name": "@marshamonkey25/pi-swarm-board",
-  "version": "0.1.10",
+  "name": "@ersintarhan/pi-swarm",
+  "version": "0.2.0",
   "type": "module",
   "description": "Antigravity-style Swarm coordination and live board for Pi",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/marshamonkey25-hue/pi-swarm-board.git"
+    "url": "git+https://github.com/ersintarhan/pi-swarm.git"
   },
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./index.ts"] },

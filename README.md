@@ -1,6 +1,8 @@
-# pi-swarm-board
+# pi-swarm
 
-English · [简体中文](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/README.zh-CN.md)
+English · [简体中文](README.zh-CN.md)
+
+> A fork of [pi-swarm-board](https://github.com/marshamonkey25-hue/pi-swarm-board) by marshamonkey25-hue. It adds [models by role](#models-by-role), worker [compaction](#worker-compaction) and [checkpoints](#worker-checkpoints), [retries and fallback models](#rate-limits-and-fallback-models), and working copies that survive a restart. It is still being tested on real work.
 
 Run parallel workers in a Pi session. The main conversation coordinates the work; workers use separate model contexts and report on a shared board. You can inspect each worker’s tool calls and review uncommitted Git changes without leaving Pi.
 
@@ -13,10 +15,10 @@ Inspired by [Swarm in Antigravity CLI](https://antigravity.google/docs/swarm/). 
 Tested with Pi 1.10.0 (`@earendil-works`), Node.js 26, and Linux. The extension uses your existing Pi model configuration and credentials; no build is required.
 
 ```sh
-pi install npm:@marshamonkey25/pi-swarm-board
+pi install git:github.com/ersintarhan/pi-swarm
 ```
 
-Restart Pi after installing, or install from GitHub with `pi install git:github.com/marshamonkey25-hue/pi-swarm-board@v0.1.10`. To try the published package once, run `pi -e npm:@marshamonkey25/pi-swarm-board`.
+Restart Pi after installing. Update with `pi update`. Remove the original pi-swarm-board first, because both register `/swarm`: `pi remove npm:@marshamonkey25/pi-swarm-board`.
 
 **From source:** To try this checkout, run `npm ci` and `pi -e ./index.ts` in the repository instead of loading the published extension.
 
