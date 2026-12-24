@@ -3,8 +3,8 @@ import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import timers from "node:timers/promises";
 import { Agent, type AgentMessage, type AgentToolParams, type AgentTool } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemMessage, isContextOverflow, retryDelayMs, StringEnum, type Api, type ImageContent, type Model } from "@earendil-works/pi-ai";
-import { formatSkillsForPrompt, SettingsManager, shouldCompact, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { getCurrentSystemMessage, isContextOverflow, retryDelayMs, StringEnum, type Api, type AssistantMessage, type ImageContent, type Model } from "@earendil-works/pi-ai";
+import { calculateContextTokens, formatSkillsForPrompt, SettingsManager, shouldCompact, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { Board, formatPost, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
@@ -24,6 +24,7 @@ const reservedTools = new Set([
   "swarm", "read_board", "post_to_board", "swarm_wait", "read_overview", "publish_overview", "checkpoint", "context",
   "codemode", "tool_search", "invoke_subagent", "subagent", "send_message", "ask_user", "manage_task",
 ]);
+const contextFull = "Context is full and could not be compacted";
 const assignFirst = 'Assign a worker first. Call swarm with action "add", a name and a brief, or mention an existing worker via post_to_board.';
 
 export function bundledSkill(role: "pi-swarm-coordinator" | "swarm_pane" | "swarm_monitor" | "swarm_narrator") {
@@ -758,6 +759,7 @@ export class Swarm {
         if (!this.active || agent.signal?.aborted || this.board.members.get(m.name)?.state === "killed") return;
         if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
         const last = agent.state.messages.at(-1);
+        if (this.cutOff(agent, last)) throw new Error(contextFull);
         if (!observer(m.name) && last?.role === "assistant" && !this.board.posts.slice(before).some((p) => p.author === m.name && !this.notices.has(p.id))) {
           const reply = last.content
             .filter((p) => p.type === "text")
@@ -838,6 +840,8 @@ export class Swarm {
   }
 
   private pauseReason({ model, error = "" }: Member) {
+    if (error === contextFull || isContextOverflow({ stopReason: "error", errorMessage: error } as AssistantMessage))
+      return "Paused: my context is full and compacting it failed. Waking me or switching my model is unlikely to help. Add a new worker and hand over my assignment.";
     const kind = limitKind(error);
     if (kind === "quota") return `Paused: ${model} reached its usage limit. Waking this worker won't help until the limit resets. Switch its model if the user agrees.`;
     if (kind === "busy") return `Paused: ${model} stayed busy or unreachable after several retries. Try again later, or switch its model if the user agrees.`;
@@ -848,7 +852,13 @@ export class Swarm {
     return m.models?.find((id) => !tried.has(id) && id !== m.model && !this.limits.isExhausted(id));
   }
 
-  /** Continues a turn that a provider ended with an error: compacts, waits or moves to a fallback model. */
+  /** A reply without a tool call that ended early because the context left no room for it. */
+  private cutOff(agent: Agent, message?: AgentMessage) {
+    return message?.role === "assistant" && message.stopReason === "length" && !message.content.some((part) => part.type === "toolCall") &&
+      calculateContextTokens(message.usage) > 0.9 * agent.state.model.contextWindow;
+  }
+
+  /** Continues a turn that ended with a provider error or a full context: compacts, waits or moves to a fallback model. */
   private async recover(m: Member, agent: Agent) {
     const tried = new Set<string>();
     let attempts = 0;
@@ -857,7 +867,8 @@ export class Swarm {
     for (;;) {
       const failed = agent.state.messages.at(-1);
       if (!this.active || this.board.members.get(m.name)?.state === "killed") return agent;
-      if (failed?.role !== "assistant" || failed.stopReason !== "error") return agent;
+      const cutOff = this.cutOff(agent, failed);
+      if (failed?.role !== "assistant" || (failed.stopReason !== "error" && !cutOff)) return agent;
       // A turn can run for many requests. Count only failures without a success in between.
       const length = this.board.history.get(m.name)?.length ?? 0;
       if (length > progress) {
@@ -873,7 +884,7 @@ export class Swarm {
         agent.state.messages = [...agent.state.messages, failed];
         return agent;
       };
-      if (isContextOverflow(failed)) {
+      if (cutOff || isContextOverflow(failed)) {
         if (compacted) return giveUp();
         compacted = true;
         this.overflowed.add(m.name);
@@ -997,10 +1008,8 @@ export class Swarm {
       const compaction = { summary: result.summary, from: cut, at: history.length, time: Date.now() };
       board.record({ type: "compact", name: m.name, compaction });
       this.checkpointed(m.name);
-      if (result.usage)
-        this.pi.appendUsage({
-          kind: "swarm", note: `${m.name} compaction`, provider: result.model.provider, model: result.model.id, usage: result.usage,
-        });
+      for (const { model, usage } of result.usages)
+        this.pi.appendUsage({ kind: "swarm", note: `${m.name} compaction`, provider: model.provider, model: model.id, usage });
       const size = (tokens: number) => `${Math.round(tokens / 1000)}K`;
       this.ctx.ui.notify(`@${m.name} compacted: ${size(before)} → ~${size(contextTokens(history, compaction))} tokens`, "info");
       return true;
@@ -1091,7 +1100,8 @@ In longer work, call checkpoint when a stage is finished and its raw output is n
             model: message.model,
             usage: message.usage,
           });
-        if (message.role === "assistant" && message.errorMessage) return;
+        // Neither is part of the conversation: the turn is retried without it.
+        if (message.role === "assistant" && (message.errorMessage || this.cutOff(agent, message))) return;
         if (message.role !== "system") this.board.record({ type: "history", name: m.name, messages: [message] });
       }
       if (event.type === "tool_execution_start" || event.type === "tool_execution_end") this.changed();

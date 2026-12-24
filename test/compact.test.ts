@@ -6,9 +6,10 @@ import { test, type TestContext } from "node:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BoardEvent } from "../board.ts";
+import { summarize } from "../compact.ts";
 import { Swarm } from "../swarm.ts";
 
-type Reply = { read?: string; text?: string; error?: string; tokens?: number };
+type Reply = { read?: string; text?: string; error?: string; tokens?: number; cut?: boolean };
 type Request = { model: string; context: Context; text: string };
 
 async function fixture(t: TestContext, options: {
@@ -49,18 +50,18 @@ async function fixture(t: TestContext, options: {
           const reply = summarizing
             ? await (options.summary?.(request, opts?.signal) ?? { text: `SUMMARY ${summaries.length}` })
             : options.replies.shift() ?? { text: "Finished" };
-          const { read, text = "", error, tokens = 1000 } = reply;
+          const { read, text = "", error, tokens = 1000, cut } = reply;
           const call: ToolCall = { type: "toolCall", id: crypto.randomUUID(), name: "read", arguments: { path: read ?? "" } };
           const message = {
             role: "assistant", provider: "mock", model: model.id, api: model.api, timestamp: Date.now(),
             content: [read ? call : { type: "text", text }],
-            stopReason: error ? "error" : read ? "toolUse" : "stop",
+            stopReason: error ? "error" : cut ? "length" : read ? "toolUse" : "stop",
             errorMessage: error,
             usage: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
           } as AssistantMessage;
           if (error) stream.push({ type: "error", reason: "error", error: message });
-          else stream.push({ type: "done", reason: read ? "toolUse" : "stop", message });
+          else stream.push({ type: "done", reason: cut ? "length" : read ? "toolUse" : "stop", message });
         })();
         return stream;
       },
@@ -207,4 +208,49 @@ test("killing a worker cancels its running summary", async (t) => {
   await running;
   assert.equal(turns.length, 2);
   assert.equal(s.board.compactions.size, 0);
+});
+
+test("a reply cut off by a full context compacts and is retried, or pauses the worker with a reason", async (t) => {
+  const start = [{ read: "a" }, { read: "b" }];
+  const { s, add, summaries, turns } = await fixture(t, { replies: [...start, { text: "Half a", cut: true, tokens: 99_000 }, { text: "Recovered" }] });
+  await add();
+  assert.equal(summaries.length, 1);
+  assertPaired(turns[3]);
+  assert.equal(turns[3].context.messages.at(-1)!.role, "toolResult");
+  assert.doesNotMatch(turns[3].text, /Half a/);
+  assert.ok(s.board.posts.some((post) => post.author === "dev" && /Recovered/.test(post.body)));
+
+  const full = { text: "", cut: true, tokens: 99_000 };
+  const stuck = await fixture(t, { replies: [...start, full, full], summary: () => ({ error: "bad request" }) });
+  await stuck.add();
+  assert.equal(stuck.turns.length, 4);
+  assert.equal(stuck.s.member("dev").state, "paused");
+  const post = stuck.s.board.posts.at(-1)!;
+  assert.match(post.body, /@coordinator Paused: my context is full/);
+  assert.equal(post.stage, "failed");
+
+  // A long answer that hit the model's own output limit is not a full context.
+  const long = await fixture(t, { replies: [{ text: "Long answer", cut: true, tokens: 50_000 }] });
+  await long.add();
+  assert.equal(long.turns.length, 1);
+  assert.ok(long.s.board.posts.some((p) => /Long answer/.test(p.body)));
+});
+
+test("a history larger than the model is summarized in parts, with long tool arguments shortened", async (t) => {
+  let calls = 0;
+  const { s, summaries } = await fixture(t, { replies: [], summary: () => ++calls === 2 ? { error: "429 quota" } : { text: `SUMMARY ${calls}` } });
+  const registry = (s as unknown as { ctx: ExtensionContext }).ctx.modelRegistry;
+  const messages = Array.from({ length: 120 }, (_, i) => [
+    { role: "assistant", content: [{ type: "toolCall", id: `c${i}`, name: "write", arguments: { path: `file${i}.`, content: "y".repeat(50_000) } }] },
+    { role: "toolResult", toolCallId: `c${i}`, toolName: "write", content: [{ type: "text", text: "z".repeat(5000) }] },
+  ]).flat() as never[];
+  const result = await summarize(messages, "EARLIER", registry.getAvailable(), (model, context, opts) => registry.streamSimple(model, context, opts));
+  assert.deepEqual(summaries.map((p) => p.model), ["one", "one", "small", "small"]);
+  assert.ok(summaries.every((p) => p.text.length < 100_000 * 2.5));
+  assert.match(summaries[0].text, /EARLIER/);
+  assert.match(summaries[2].text, /<previous-summary>.*SUMMARY 1/s); // Goes on after the part that worked.
+  for (let i = 0; i < 120; i++) assert.ok(summaries.some((p) => p.text.includes(`file${i}.`)), `file${i} is missing`);
+  assert.match(summaries[0].text, /49000 more characters/);
+  assert.equal(result.summary, "SUMMARY 4");
+  assert.equal(result.usages.length, 3);
 });

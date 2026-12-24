@@ -1,7 +1,9 @@
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
-import type { Api, Model, RetryPolicy } from "@earendil-works/pi-ai";
+import type { Api, Model, RetryPolicy, Usage } from "@earendil-works/pi-ai";
 import { thin } from "./checkpoint.ts";
-import { calculateContextTokens, compact, estimateTokens, findCutPoint, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import {
+  calculateContextTokens, compact, convertToLlm, estimateTokens, findCutPoint, serializeConversation, type SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 
 const timeoutMs = 600_000;
 
@@ -50,7 +52,43 @@ export function cutIndex(history: AgentMessage[], from: number, keepRecentTokens
   return cut > from ? cut : undefined;
 }
 
-/** Summarizes messages with Pi's own compaction prompt, using the first model that works. */
+const ARGUMENT_CHARS = 1000;
+/** Room for the instructions, the previous summary and the new one. */
+const SUMMARY_TOKENS = 40_000;
+/** Fewer than measured (about 3.2), so a dense part still fits. */
+const CHARS_PER_TOKEN = 2.5;
+
+function clip(value: unknown): unknown {
+  if (typeof value === "string")
+    return value.length > ARGUMENT_CHARS ? `${value.slice(0, ARGUMENT_CHARS)}… [${value.length - ARGUMENT_CHARS} more characters]` : value;
+  if (Array.isArray(value)) return value.map(clip);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clip(item)]));
+  return value;
+}
+
+/** Pi shortens long tool results for a summary, but not the files and scripts inside tool calls. */
+function clipCalls(message: AgentMessage): AgentMessage {
+  if (message.role !== "assistant") return message;
+  return { ...message, content: message.content.map((part) =>
+    part.type === "toolCall" ? { ...part, arguments: clip(part.arguments) as typeof part.arguments } : part) };
+}
+
+/** End of the part, starting at `from`, that fits into one summary request. */
+function partEnd(messages: AgentMessage[], from: number, contextWindow: number) {
+  let room = Math.max(contextWindow - SUMMARY_TOKENS, contextWindow / 2) * CHARS_PER_TOKEN;
+  let end = from;
+  while (end < messages.length) {
+    room -= serializeConversation(convertToLlm([messages[end]])).length;
+    if (room < 0 && end > from) break;
+    end++;
+  }
+  return end;
+}
+
+/**
+ * Summarizes messages with Pi's own compaction prompt, using the first model that works. A history can be larger
+ * than the context it came from, because checkpoints cleared part of it. Then each part updates the summary so far.
+ */
 export async function summarize(
   messages: AgentMessage[],
   previousSummary: string | undefined,
@@ -60,14 +98,20 @@ export async function summarize(
   retry?: RetryPolicy,
 ) {
   const errors: string[] = [];
-  for (const model of models) {
+  const usages: { model: Model<Api>; usage: Usage }[] = [];
+  const clipped = messages.map(clipCalls);
+  let summary = previousSummary;
+  let from = 0;
+  for (let i = 0; i < models.length;) {
+    const model = models[i];
+    const end = partEnd(clipped, from, model.contextWindow);
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      const { summary, usage } = await compact(
+      const result = await compact(
         {
-          firstKeptEntryId: "kept", messagesToSummarize: messages, turnPrefixMessages: [], isSplitTurn: false,
-          tokensBefore: 0, previousSummary, fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+          firstKeptEntryId: "kept", messagesToSummarize: clipped.slice(from, end), turnPrefixMessages: [], isSplitTurn: false,
+          tokensBefore: 0, previousSummary: summary, fileOps: { read: new Set(), written: new Set(), edited: new Set() },
           settings: { enabled: true, reserveTokens: 0, keepRecentTokens: 0 },
         },
         model, undefined, undefined, focus, combined, undefined, streamFn,
@@ -75,11 +119,15 @@ export async function summarize(
       );
       // An aborted request can resolve with an empty summary. Using it would erase the history.
       combined.throwIfAborted();
-      if (!summary.trim()) throw new Error("empty summary");
-      return { summary: summary.trim(), usage, model };
+      if (!result.summary.trim()) throw new Error("empty summary");
+      if (result.usage) usages.push({ model, usage: result.usage });
+      summary = result.summary.trim();
+      from = end;
+      if (from >= clipped.length) return { summary, usages };
     } catch (e) {
       signal?.throwIfAborted();
       errors.push(`${model.provider}/${model.id}: ${timeout.aborted ? "timed out" : e instanceof Error ? e.message : e}`);
+      i++; // The next model goes on from the parts already summarized.
     }
   }
   throw new Error(errors.join("; "));
