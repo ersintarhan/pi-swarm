@@ -24,6 +24,8 @@ const reservedTools = new Set([
   "swarm", "read_board", "post_to_board", "swarm_wait", "read_overview", "publish_overview", "checkpoint", "context",
   "codemode", "tool_search", "invoke_subagent", "subagent", "send_message", "ask_user", "manage_task",
 ]);
+/** Checkpoints keep tool calls, so their effect shrinks. Above this one, a finished stage is the moment for a summary. */
+const CROWDED_TOKENS = 200_000;
 const contextFull = "Context is full and could not be compacted";
 const assignFirst = 'Assign a worker first. Call swarm with action "add", a name and a brief, or mention an existing worker via post_to_board.';
 
@@ -977,7 +979,7 @@ export class Swarm {
     return [...(system ? [system] : []), ...this.board.context(m.name)];
   }
 
-  /** Compacts a member's context when it is nearly full. Returns whether it changed. */
+  /** Compacts a member's context when it is nearly full, or still large after a checkpoint. Returns whether it changed. */
   private async compactIfNeeded(m: Member, model: Model<Api>, signal?: AbortSignal) {
     const { board } = this;
     const overflow = this.overflowed.delete(m.name);
@@ -987,7 +989,9 @@ export class Swarm {
     const history = board.history.get(m.name) ?? [];
     const previous = board.compactions.get(m.name);
     const before = contextTokens(history, previous);
-    if (!settings.enabled || (!overflow && !shouldCompact(before, model.contextWindow, settings))) return false;
+    const full = overflow || shouldCompact(before, model.contextWindow, settings);
+    const crowded = before > CROWDED_TOKENS && history.slice(history.findLastIndex((message) => message.role === "assistant") + 1).some(anchorOf);
+    if (!settings.enabled || (!full && !crowded)) return false;
     const from = previous?.from ?? 0;
     const cut = cutIndex(history, from, settings.keepRecentTokens);
     if (cut === undefined) return false;
@@ -1016,7 +1020,8 @@ export class Swarm {
     } catch (e) {
       signal?.throwIfAborted();
       // Room is usually left for more turns. Don't pay for another attempt until the next wake or an overflow.
-      this.compactionFailed.add(m.name);
+      // One made early must not block the one that is needed later.
+      if (full) this.compactionFailed.add(m.name);
       this.ctx.ui.notify(`@${m.name} compaction failed: ${e instanceof Error ? e.message : e}`, "warning");
       return false;
     } finally {

@@ -9,7 +9,7 @@ import type { BoardEvent } from "../board.ts";
 import { summarize } from "../compact.ts";
 import { Swarm } from "../swarm.ts";
 
-type Reply = { read?: string; text?: string; error?: string; tokens?: number; cut?: boolean };
+type Reply = { read?: string; text?: string; error?: string; tokens?: number; cut?: boolean; checkpoint?: string };
 type Request = { model: string; context: Context; text: string };
 
 async function fixture(t: TestContext, options: {
@@ -18,6 +18,7 @@ async function fixture(t: TestContext, options: {
   config?: unknown;
   compaction?: unknown;
   saved?: BoardEvent[];
+  window?: number;
 }) {
   const root = await mkdtemp(join(tmpdir(), "pi-swarm-compact-"));
   const agentDir = process.env.PI_CODING_AGENT_DIR;
@@ -33,7 +34,7 @@ async function fixture(t: TestContext, options: {
   const summaries: Request[] = [];
   const notes: string[] = [];
   const usage: string[] = [];
-  const models = ["one", "small"].map((id) => ({ provider: "mock", id, api: "openai-completions", contextWindow: 100_000 }));
+  const models = ["one", "small"].map((id) => ({ provider: "mock", id, api: "openai-completions", contextWindow: options.window ?? 100_000 }));
   const ctx = {
     model: models[0], mode: "print", hasUI: false, cwd: root, scopedModels: [], isProjectTrusted: () => false,
     ui: { notify: (text: string) => notes.push(text) },
@@ -50,18 +51,21 @@ async function fixture(t: TestContext, options: {
           const reply = summarizing
             ? await (options.summary?.(request, opts?.signal) ?? { text: `SUMMARY ${summaries.length}` })
             : options.replies.shift() ?? { text: "Finished" };
-          const { read, text = "", error, tokens = 1000, cut } = reply;
-          const call: ToolCall = { type: "toolCall", id: crypto.randomUUID(), name: "read", arguments: { path: read ?? "" } };
+          const { read, text = "", error, tokens = 1000, cut, checkpoint } = reply;
+          const call: ToolCall = { type: "toolCall", id: crypto.randomUUID(), ...(checkpoint
+            ? { name: "checkpoint", arguments: { name: checkpoint, summary: `SAVED ${checkpoint}` } }
+            : { name: "read", arguments: { path: read ?? "" } }) };
+          const calls = !!(read || checkpoint);
           const message = {
             role: "assistant", provider: "mock", model: model.id, api: model.api, timestamp: Date.now(),
-            content: [read ? call : { type: "text", text }],
-            stopReason: error ? "error" : cut ? "length" : read ? "toolUse" : "stop",
+            content: [calls ? call : { type: "text", text }],
+            stopReason: error ? "error" : cut ? "length" : calls ? "toolUse" : "stop",
             errorMessage: error,
             usage: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
           } as AssistantMessage;
           if (error) stream.push({ type: "error", reason: "error", error: message });
-          else stream.push({ type: "done", reason: cut ? "length" : read ? "toolUse" : "stop", message });
+          else stream.push({ type: "done", reason: cut ? "length" : calls ? "toolUse" : "stop", message });
         })();
         return stream;
       },
@@ -253,4 +257,33 @@ test("a history larger than the model is summarized in parts, with long tool arg
   assert.match(summaries[0].text, /49000 more characters/);
   assert.equal(result.summary, "SUMMARY 4");
   assert.equal(result.usages.length, 3);
+});
+
+test("a checkpoint that leaves a large context compacts it right away", async (t) => {
+  const run = async (tokens: number, options: Partial<Parameters<typeof fixture>[1]> = {}) => {
+    const { add, summaries, turns } = await fixture(t, {
+      window: 600_000,
+      replies: [{ read: "a" }, { read: "b", tokens }, { checkpoint: "one", tokens }, { read: "c" }, { text: "Finished" }],
+      ...options,
+    });
+    await add();
+    turns.forEach(assertPaired);
+    return { summaries, turns };
+  };
+  const { summaries, turns } = await run(250_000);
+  assert.equal(summaries.length, 1);
+  assert.doesNotMatch(turns[2].text, /SUMMARY/); // Not in the middle of a stage.
+  assert.match(turns[3].text, /SUMMARY 1/);
+  assert.match(turns[3].text, /SAVED one/);
+  assert.equal((await run(150_000)).summaries.length, 0);
+  assert.equal((await run(250_000, { compaction: { enabled: false } })).summaries.length, 0);
+
+  // If it fails, a context that fills up later in the same turn is still compacted.
+  let calls = 0;
+  const later = await run(0, {
+    replies: [{ read: "a" }, { read: "b" }, { checkpoint: "one", tokens: 250_000 }, { read: "c", tokens: 590_000 }, { text: "Finished" }],
+    summary: () => ++calls === 1 ? { error: "bad request" } : { text: "LATER" },
+  });
+  assert.equal(later.summaries.length, 2);
+  assert.match(later.turns[4].text, /LATER/);
 });

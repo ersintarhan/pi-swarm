@@ -136,7 +136,7 @@ The same happens when the retries run out. Swarm notes the change on the board a
 
 ## Worker compaction
 
-Before each request, Swarm checks the worker’s context against Pi’s own compaction settings, including `compaction.modelOverrides`. When it is nearly full, older messages are replaced by a summary, also in the middle of a long turn. If a provider still reports an overflow, or cuts a reply off because the context is full, the worker compacts and retries once. A history too large for one summary request is summarized in parts. The detail view keeps the whole conversation.
+Before each request, Swarm checks the worker’s context against Pi’s own compaction settings, including `compaction.modelOverrides`. When it is nearly full, older messages are replaced by a summary, also in the middle of a long turn. If a provider still reports an overflow, or cuts a reply off because the context is full, the worker compacts and retries once. A history too large for one summary request is summarized in parts. A worker also compacts right after a [checkpoint](#worker-checkpoints) that leaves more than 200K tokens, because its kept tool calls add up over a long assignment. The detail view keeps the whole conversation.
 
 The worker’s own model writes the summary. To use a cheaper one, add `compaction` to either `swarm.json`; a list is tried in order, with the worker’s own model last:
 
