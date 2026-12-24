@@ -185,3 +185,29 @@ test("Roster cards keep the model visible after a member has posted", (t) => {
   assert.match(wide, /● working · posted 29m ago/);
   assert.match(wide, /claude-sonnet-5-6 \(High\)/);
 });
+
+test("Killed members leave the Roster until x shows them, last", (t) => {
+  const { board, view, render } = fixture(t);
+  const text = () => stripVTControlCharacters(render(140, 36));
+  const listed = () => [...text().matchAll(/🐝 ([\w-]+) +[●○!×] /g)].map((m) => m[1]);
+  assert.doesNotMatch(text(), /killed/);
+  view.pane = "Roster";
+  view.handleInput("j");
+  assert.match(text(), /> 🐝 design/);
+
+  board.update({ ...board.members.get("design")!, state: "killed" });
+  assert.match(text(), /Roster · 5 members, 5 waiting · 1 killed/);
+  assert.match(text(), /x show killed/);
+  assert.deepEqual(listed(), ["coordinator", "dev", "monitor", "narrator", "qa"]);
+  assert.match(text(), /> 🐝 coordinator/); // The selection doesn't stay on a hidden member.
+  assert.match(text(), /design +.*草图/); // Its posts stay.
+
+  view.handleInput("x");
+  assert.deepEqual(listed(), ["coordinator", "dev", "monitor", "narrator", "qa", "design"]);
+  assert.match(text(), /Roster · 5 members, 5 waiting · 1 killed/);
+  assert.match(text(), /x hide killed/);
+  view.handleInput("G");
+  assert.match(text(), /> 🐝 design +× killed/);
+  view.handleInput("x");
+  assert.equal(listed().includes("design"), false);
+});

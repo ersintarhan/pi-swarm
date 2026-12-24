@@ -191,6 +191,7 @@ export class BoardView {
   follow = true;
   showMessage: boolean;
   details = false;
+  showKilled = false;
   filter?: string;
   private conversation?: AgentDetail;
   private member = "coordinator";
@@ -243,6 +244,12 @@ export class BoardView {
   private get panes(): Pane[] {
     return this.showMessage ? ["Roster", "Posts", "Message"] : ["Roster", "Posts"];
   }
+  /** Killed members stay on the board for their history, but hidden here unless asked for, and then last. */
+  private get roster() {
+    const all = this.swarm.board.roster;
+    const live = all.filter((m) => m.state !== "killed");
+    return this.showKilled ? [...live, ...all.filter((m) => m.state === "killed")] : live;
+  }
   private get feed() {
     return this.swarm.board.feed(this.filter);
   }
@@ -260,7 +267,7 @@ export class BoardView {
   }
 
   private moveMember(key: string | undefined, delta: number) {
-    const roster = this.swarm.board.roster;
+    const roster = this.roster;
     const selected = roster.findIndex((m) => m.name === this.member);
     const i = Math.max(0, selected);
     const cols = this.rosterColumns;
@@ -311,6 +318,7 @@ export class BoardView {
       const panes = this.panes;
       this.pane = panes[(panes.indexOf(this.pane) + (key === "tab" ? 1 : panes.length - 1)) % panes.length];
     } else if (key === "z") this.zoom = !this.zoom;
+    else if (key === "x") this.showKilled = !this.showKilled;
     else if (key === "f") {
       this.postId = selected?.id ?? 0;
       this.follow = !this.follow;
@@ -359,14 +367,15 @@ export class BoardView {
     const latest = new Map(this.swarm.board.posts.map((p) => [p.author, p.time]));
     const body: string[] = [];
     const workerColors = [1, 2, 4, 5];
-    let workerIndex = roster.slice(0, start).filter((m) => m.name !== "coordinator" && !observer(m.name)).length;
+    // Count hidden members too, so a bee keeps its color when another one is killed.
+    const workers = this.swarm.board.roster.filter((m) => m.name !== "coordinator" && !observer(m.name));
     const pad = (s: string, n: number) => s + " ".repeat(Math.max(0, n - visibleWidth(s)));
     const nameColumns = Math.max(0, ...roster.map((m) => visibleWidth(m.name)));
     const images: Parameters<typeof beeImage>[0][] = [];
     for (const [i, m] of roster.slice(start, start + bands * cols).entries()) {
       const leader = m.name === "coordinator";
       const active = this.pane === "Roster" && m.name === this.member;
-      const colorIndex = leader ? 0 : observer(m.name) ? 3 : workerColors[workerIndex++ % workerColors.length];
+      const colorIndex = leader ? 0 : observer(m.name) ? 3 : workerColors[workers.indexOf(m) % workerColors.length];
       const name = t.style(m.name + (leader && cards ? " ♛" : ""), {
         fg: cards ? beeColor(colorIndex, t) : undefined,
         bold: cards || active,
@@ -428,7 +437,9 @@ export class BoardView {
     const finish = (lines: string[]) => lines.slice(0, h).map((l) => fit(" ".repeat(margin) + fit(l, w), width));
     if (this.conversation) return finish(this.conversation.render(w, h));
     const { board: b } = this.swarm;
-    const roster = b.roster;
+    const roster = this.roster;
+    if (!roster.some((m) => m.name === this.member)) this.member = "coordinator"; // The selected one was killed.
+    const killed = b.roster.filter((m) => m.state === "killed").length;
     const posts = this.feed;
     const post = this.selected;
     if (post && this.follow && this.postId !== post.id) {
@@ -464,7 +475,8 @@ export class BoardView {
     }[this.pane];
     const controls = w < 60
       ? ["tab", this.pane === "Message" ? "[ ]" : "↵", "↑↓", "esc", "f", "p", "o", "z"]
-      : ["tab switch", hint, "↑↓ move", "p filter", "o open", "f follow", "z zoom", "esc back"];
+      : ["tab switch", hint, "↑↓ move", "p filter", "o open", "f follow", "z zoom",
+        ...(killed ? [`x ${this.showKilled ? "hide" : "show"} killed`] : []), "esc back"];
     const footer = h < 7 ? [] : [
       rule,
       controls
@@ -492,7 +504,8 @@ export class BoardView {
       const body = this.rosterRows(roster, w, budget, sameModel, pose);
       section(
         "Roster",
-        `${roster.length} members, ${roster.filter((m) => m.state === "waiting").length} waiting` +
+        `${b.roster.length - killed} members, ${roster.filter((m) => m.state === "waiting").length} waiting` +
+          (killed ? ` · ${killed} killed` : "") +
           (sameModel ? ` · all on ${memberModel(roster[0])}` : ""),
         body,
       );
@@ -502,7 +515,7 @@ export class BoardView {
     const postH = split ? Math.max(1, Math.min(Math.max(1, posts.length), Math.floor(remaining / 2))) : remaining;
     let messageH = remaining;
     if (panes.includes("Posts")) {
-      const longest = Math.min(Math.max(0, ...roster.map((m) => visibleWidth(m.name))), Math.floor(w / 5));
+      const longest = Math.min(Math.max(0, ...b.roster.map((m) => visibleWidth(m.name))), Math.floor(w / 5));
       const digits = String(posts.at(-1)?.id ?? 1).length;
       const body: string[] = [];
       let at = 0;
