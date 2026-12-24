@@ -21,7 +21,7 @@ export const workspaceTools = [...inspect, ...mutations];
 // Extra tools cannot override role-specific workspace access or forward Swarm calls as the coordinator.
 const reservedTools = new Set([
   ...workspaceTools, "powershell",
-  "swarm", "read_board", "post_to_board", "swarm_wait", "read_overview", "publish_overview", "checkpoint",
+  "swarm", "read_board", "post_to_board", "swarm_wait", "read_overview", "publish_overview", "checkpoint", "context",
   "codemode", "tool_search", "invoke_subagent", "subagent", "send_message", "ask_user", "manage_task",
 ]);
 const assignFirst = 'Assign a worker first. Call swarm with action "add", a name and a brief, or mention an existing worker via post_to_board.';

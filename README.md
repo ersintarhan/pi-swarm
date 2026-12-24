@@ -181,7 +181,7 @@ Add exact Pi tool names to `~/.pi/agent/settings.json` or a trusted project’s 
 
 **Use only tools you trust for every role.** Swarm appends these tools to ordinary and read-only workers, the monitor, and the narrator, not the coordinator. This does not expand built-in workspace access, but external tools can still write or send data. Even in a separate working copy, they run through Pi with their original arguments; relative paths may refer to the main workspace.
 
-Each wake checks Pi’s callable tools (`ctx.tools`): active `direct` and registered `codemode` or `deferred` tools. Swarm never activates tools. It skips duplicates, unavailable names and reserved tools (built-ins, Swarm controls, delegation and messaging). Calls go through Pi’s hooks. After restoring a session, only local role tools are available until the coordinator first calls a Swarm tool. Check `/agents` after the next wake.
+Each wake checks Pi’s callable tools (`ctx.tools`): active `direct` and registered `codemode` or `deferred` tools. Swarm never activates tools. It skips duplicates, unavailable names and reserved tools (built-ins, Swarm controls, delegation, messaging, and `context`, which would change the coordinator’s own context; workers have [checkpoints](#worker-checkpoints)). Calls go through Pi’s hooks. After restoring a session, only local role tools are available until the coordinator first calls a Swarm tool. Check `/agents` after the next wake.
 
 ## Development
 

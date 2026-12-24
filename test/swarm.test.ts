@@ -436,7 +436,7 @@ test("worker tools are the role allowlist intersected with Pi callable tools", a
 test("swarm.extraTools appends callable plugins to every role without expanding built-in access", async (t) => {
   const shared = ["read_board", "post_to_board", "swarm_wait"];
   const narration = ["read_board", "read_overview", "publish_overview", "swarm_wait"];
-  const reserved = [...shared, ...narration, "checkpoint", "swarm", "invoke_subagent", "send_message", "ask_user", "powershell", "codemode"];
+  const reserved = [...shared, ...narration, "checkpoint", "context", "swarm", "invoke_subagent", "send_message", "ask_user", "powershell", "codemode"];
   const extras = [" lookup ", "lookup", "missing", "search", "", null, 42, "read", "bash", "edit", "write", ...reserved];
   const { s } = fixture(t, [], extras);
   const ctx = s.toolContext!;
