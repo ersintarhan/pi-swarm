@@ -10,6 +10,8 @@ export type Member = {
   model: string;
   /** The user's choices in order, when there is a fallback. */
   models?: string[];
+  /** Whether the fallbacks share the load instead of following the list. */
+  spread?: boolean;
   level: ThinkingLevel;
   cwd: string;
   branch?: string;

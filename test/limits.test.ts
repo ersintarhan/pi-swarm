@@ -135,6 +135,18 @@ test("spread skips a model that reached its limit", async (t) => {
   assert.equal(s.member("next").model, "b/two");
 });
 
+test("workers leaving a limited model share the remaining ones", async (t) => {
+  for (const [spread, expected] of [[true, "b/three"], [false, "b/two"]] as const) {
+    const { s, add } = await fixture(t, {
+      models: { hard: { model: ["a/one", "b/two", "b/three"], spread }, busy: { model: "b/two" } },
+      reply: ({ model }) => model === "a/one" ? spent : undefined,
+    });
+    await add("busy", "hard");
+    await s.waitForWorkers();
+    assert.equal(s.member("hard").model, expected);
+  }
+});
+
 test("exhausted retries use the fallback too; every model failing pauses with the reason", async (t) => {
   const { s, add, requests, posts } = await fixture(t, {
     models: { default: { model: ["a/one", "b/two"] } }, reply: ({ model }) => model === "a/one" ? busy : spent,

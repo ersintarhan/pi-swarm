@@ -10,7 +10,7 @@ import { Value } from "typebox/value";
 import { Board, formatPost, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
 import { anchorOf, markCheckpoints, REMIND_TOKENS, thin } from "./checkpoint.ts";
 import { contextTokens, cutIndex, summarize } from "./compact.ts";
-import { loadConfig, roleConfig, type RoleModels } from "./config.ts";
+import { limitReached, loadConfig, roleConfig, type RoleModels } from "./config.ts";
 import { isThrottled, limitKind, Limits } from "./limits.ts";
 import { buildOverview, overviewDir, overviewWorkers, writeOverview, type Overview } from "./overview.ts";
 import { claimCopy, removeCopy, reviveCopy, sweepCopies, workingCopy } from "./workspace.ts";
@@ -392,7 +392,7 @@ export class Swarm {
   }
 
   // Resolves before anything is created, so a bad entry never leaves a half-built team.
-  private configured(roles: RoleModels, name: string, model?: string, load?: string[]): Partial<Pick<Member, "model" | "models" | "level" | "tools" | "skills">> {
+  private configured(roles: RoleModels, name: string, model?: string, load?: string[]): Partial<Pick<Member, "model" | "models" | "spread" | "level" | "tools" | "skills">> {
     const role = roleConfig(roles, name);
     // "default" equips workers. An observer gets only what its own role lists.
     const { tools, skills } = observer(name) ? roles[name] ?? {} : role;
@@ -413,6 +413,7 @@ export class Swarm {
     return {
       ...(models.length && { model: models[0] }),
       ...(models.length > 1 && { models }),
+      ...(models.length > 1 && role.spread && { spread: true }),
       ...(role.thinking && { level: role.thinking }),
       ...(tools && { tools }),
       ...(skills && { skills }),
@@ -505,6 +506,7 @@ export class Swarm {
       const next = this.configured(loadConfig(this.ctx).models, name, model);
       m.model = next.model!;
       m.models = next.models; // A choice outside the role's list has no fallbacks.
+      m.spread = next.spread;
       this.agents.delete(name);
       this.board.update(m);
       if (name === "narrator") {
@@ -541,14 +543,16 @@ export class Swarm {
     }
     if (!brief?.trim() || Buffer.byteLength(brief) > 9200) throw new Error("Provide a brief of 1–9200 bytes");
     this.board.recipients(brief);
-    if (this.board.tasks.length + count > 12) throw new Error("Maximum 12 live workers plus monitor");
     const fork = args.fork ? this.member(args.fork) : undefined;
     if (fork && fork.name !== "coordinator" && fork.state === "working")
       throw new Error("Wait for the source worker to park before forking");
     const names = Array.from({ length: count }, (_, i) => (count === 1 ? name : `${name}-${i + 1}`));
     if (this.board.roster.some((m) => [name, ...names].some((n) => m.name === n || m.group === n)))
       throw new Error("Name already used. Killed names cannot be reused.");
-    const roles = loadConfig(this.ctx).models;
+    const config = loadConfig(this.ctx);
+    const full = limitReached(config, this.board.tasks.map((m) => m.name), names);
+    if (full) throw new Error(full);
+    const roles = config.models;
     const load = this.board.tasks.map((m) => m.model);
     const settings = new Map(names.map((worker) => {
       const picked = this.configured(roles, worker, model, load);
@@ -851,7 +855,10 @@ export class Swarm {
   }
 
   private fallback(m: Member, tried: Set<string>) {
-    return m.models?.find((id) => !tried.has(id) && id !== m.model && !this.limits.isExhausted(id));
+    const usable = m.models?.filter((id) => !tried.has(id) && id !== m.model && !this.limits.isExhausted(id)) ?? [];
+    // Otherwise every worker leaving a limited model would land on the one listed after it.
+    if (m.spread && usable.length > 1) return this.leastUsed(usable, this.board.tasks.filter((other) => other !== m).map((other) => other.model));
+    return usable[0];
   }
 
   /** A reply without a tool call that ended early because the context left no room for it. */

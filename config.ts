@@ -14,18 +14,20 @@ const roleSchema = Type.Object({
   thinking: Type.Optional(Type.Union(levels.map((level) => Type.Literal(level)))),
   tools: Type.Optional(names),
   skills: Type.Optional(names),
+  max: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
 }, { additionalProperties: false });
 const configSchema = Type.Object({
+  maxWorkers: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
   models: Type.Optional(Type.Record(Type.String(), roleSchema)),
   compaction: Type.Optional(Type.Object({
     model: Type.Optional(Type.Union([modelId, Type.Array(modelId)])),
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 /** Models after the first are fallbacks, used when the one before reaches a limit. With spread, workers start on different ones. */
-export type RoleConfig = { model?: string | string[]; spread?: boolean; thinking?: ThinkingLevel; tools?: string[]; skills?: string[] };
+export type RoleConfig = { model?: string | string[]; spread?: boolean; thinking?: ThinkingLevel; tools?: string[]; skills?: string[]; max?: number };
 export type RoleModels = Record<string, RoleConfig>;
-type SwarmFile = { models?: RoleModels; compaction?: { model?: string | string[] } };
-export type SwarmConfig = { models: RoleModels; compactionModels: string[] };
+type SwarmFile = { maxWorkers?: number; models?: RoleModels; compaction?: { model?: string | string[] } };
+export type SwarmConfig = { models: RoleModels; compactionModels: string[]; maxWorkers: number };
 
 function readConfig(path: string): SwarmFile {
   let text: string;
@@ -63,15 +65,45 @@ export function loadConfig(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted
   return {
     models: Object.fromEntries(merged),
     compactionModels: [project.compaction?.model ?? global.compaction?.model ?? []].flat(),
+    maxWorkers: project.maxWorkers ?? global.maxWorkers ?? 12,
   };
 }
 
-/** Settings for a member: "default", overridden by the longest role equal to its name or to a prefix before "-". */
-export function roleConfig(models: RoleModels, name: string): RoleConfig {
-  const role = Object.keys(models)
+/** The longest role equal to a member's name or to a prefix before "-". */
+function roleOf(models: RoleModels, name: string) {
+  return Object.keys(models)
     .filter((key) => key !== "default" && (name === key || name.startsWith(`${key}-`)))
-    .sort((a, b) => b.length - a.length)[0];
-  return override(models.default ?? {}, role ? models[role] : {});
+    .sort((a, b) => b.length - a.length)[0] ?? "default";
+}
+
+/** Settings for a member: "default", overridden by its role. A limit counts one role, so it isn't inherited. */
+export function roleConfig(models: RoleModels, name: string): RoleConfig {
+  const role = roleOf(models, name);
+  if (role === "default") return models.default ?? {};
+  const { max: _, ...base } = models.default ?? {};
+  return override(base, models[role]);
+}
+
+/** Why these workers can't join the live ones, if a limit is reached. */
+export function limitReached({ models, maxWorkers }: Pick<SwarmConfig, "models" | "maxWorkers">, live: string[], added: string[]) {
+  const reuse = "Give the work to a live worker, or kill one that is finished. Don't work around the limit with another name.";
+  if (live.length + added.length > maxWorkers) return `Maximum ${maxWorkers} live workers plus monitor. ${reuse}`;
+  for (const role of new Set(added.map((name) => roleOf(models, name)))) {
+    const max = models[role]?.max;
+    const same = (name: string) => roleOf(models, name) === role;
+    const current = live.filter(same);
+    if (max && current.length + added.filter(same).length > max)
+      return `Maximum ${max} live ${role} worker${max > 1 ? "s" : ""} (swarm.json). Live: ${current.map((name) => `@${name}`).join(", ") || "none"}. ${reuse}`;
+  }
+}
+
+/** Tells the coordinator the limits the user set. */
+export function describeLimits({ models, maxWorkers }: Pick<SwarmConfig, "models" | "maxWorkers">) {
+  const limits = [
+    ...(maxWorkers < 12 ? [`${maxWorkers} in total`] : []),
+    ...Object.entries(models).flatMap(([role, { max }]) => max ? [`${max} ${role === "default" ? "without a configured role" : role}`] : []),
+  ];
+  return limits.length ? `The user limits live workers: at most ${limits.join(", ")}. Reuse waiting workers for new work.` : "";
 }
 
 /** Tells the coordinator which names select a configured model. */

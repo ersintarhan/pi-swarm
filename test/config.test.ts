@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describeRoles, loadConfig, roleConfig } from "../config.ts";
+import { describeLimits, describeRoles, loadConfig, roleConfig } from "../config.ts";
 import { Swarm } from "../swarm.ts";
 
 async function fixture(t: TestContext, global?: unknown, project?: unknown, trusted = true) {
@@ -61,8 +61,8 @@ test("the longest matching role wins and inherits missing fields from default", 
 });
 
 test("missing files are fine; broken ones name the file", async (t) => {
-  assert.deepEqual(loadConfig(await fixture(t)), { models: {}, compactionModels: [] });
-  for (const bad of ["{", { models: { a: { thinking: "huge" } } }, { model: {} }, { models: { a: { model: "no-provider" } } }]) {
+  assert.deepEqual(loadConfig(await fixture(t)), { models: {}, compactionModels: [], maxWorkers: 12 });
+  for (const bad of ["{", { models: { a: { thinking: "huge" } } }, { model: {} }, { maxWorkers: 0 }, { models: { a: { max: 13 } } }, { models: { a: { model: "no-provider" } } }]) {
     const ctx = await fixture(t, bad);
     assert.throws(() => loadConfig(ctx), /swarm\.json/);
   }
@@ -80,6 +80,26 @@ test("workers, groups and monitor use their roles; an explicit model wins", asyn
   assert.deepEqual(picked("monitor"), ["mock/cheap", "off"]);
   assert.deepEqual(picked("parser"), ["mock/session", "high"]);
   assert.deepEqual(picked("verifier-docs"), ["mock/b", "medium"]);
+});
+
+test("limits count live workers of a role, whatever their suffix, and are not inherited", async (t) => {
+  const { s } = swarm(t, await fixture(t, { maxWorkers: 9, models: { verifier: { max: 1 } } }, { maxWorkers: 4, models: { default: { max: 2 } } }));
+  const add = (name: string, count?: number) => s.manage({ action: "add", name, count, brief: "work" });
+  await add("verifier");
+  await assert.rejects(add("verifier-kasa"), /Maximum 1 live verifier worker \(swarm\.json\)\. Live: @verifier\./);
+  await assert.rejects(add("dev", 3), /Maximum 2 live default workers.*Live: none/);
+  await add("dev", 2);
+  await assert.rejects(add("other"), /Maximum 2 live default workers/);
+  assert.equal(s.board.tasks.length, 3);
+  await s.waitForWorkers();
+  await s.manage({ action: "kill", name: "verifier" });
+  await add("verifier-b");
+  await assert.rejects(add("docs", 2), /Maximum 4 live workers plus monitor/);
+});
+
+test("the coordinator is told the limits", () => {
+  assert.equal(describeLimits({ models: { verifier: {} }, maxWorkers: 12 }), "");
+  assert.match(describeLimits({ models: { verifier: { max: 1 }, default: { max: 2 } }, maxWorkers: 4 }), /at most 4 in total, 1 verifier, 2 without a configured role\./);
 });
 
 test("an unavailable configured model stops the add before any worker exists", async (t) => {

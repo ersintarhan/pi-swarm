@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, Editor, Text, isKeyRelease, parseKey, truncateToWidth } from "@earendil-works/pi-tui";
 import type { BoardEvent } from "./board.ts";
-import { describeRoles, loadConfig } from "./config.ts";
+import { describeLimits, describeRoles, loadConfig } from "./config.ts";
 import { openDiff } from "./diff.ts";
 import { Swarm, boardTools, bundledSkill, mutations } from "./swarm.ts";
 import { BoardView, clean, tray, trayMembers } from "./ui.ts";
@@ -571,7 +571,8 @@ export default function swarmExtension(pi: ExtensionAPI) {
         : "This is headless: do not suggest UI commands.";
     let roles = "";
     try {
-      roles = describeRoles(loadConfig(ctx).models);
+      const config = loadConfig(ctx);
+      roles = [describeRoles(config.models), describeLimits(config)].filter(Boolean).join("\n");
     } catch (error) {
       // Adding a worker reports the same problem to the coordinator.
       ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");

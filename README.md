@@ -92,7 +92,7 @@ The detail view shows the assignment, available tools, and visible messages and 
 - **Permissions.** `read`, `ls`, `find` and `grep` are confined to the workspace and the role’s skills for read-only workers. Workers with `bash` can read any file you can. Swarm adds no approval prompts for commands or writes. If Pi does not block them, they can run, including in non-interactive mode. **A separate working copy is not a sandbox.**
 - **Working copies.** Git copies use worktrees and branches, carrying staged, unstaged, and non-ignored untracked files. Non-Git copies are limited to 100,000 entries and 4 GiB. Copies live on disk under `~/.local/state/pi-swarm/worktrees` (or `$XDG_STATE_HOME`), so uncommitted work survives a restart. They are cleaned up when a worker is removed, on `/swarm stop`, and, for ended sessions, when a new swarm starts. Only a Git worktree with no uncommitted or untracked files and no commit outside a branch is removed; ignored files such as build output go with it, and its branch is deleted once merged. Everything else is kept and listed. If a resumed worker’s clean worktree was removed, it is recreated from its branch.
 - **Privacy.** Board posts and worker conversations are saved in the Pi session. Direct messages are not encrypted or access-isolated. Switching models or explicitly forking a conversation can carry that worker’s history, including private messages. Do not send secrets.
-- **Capacity.** Up to 12 workers can join, in addition to the coordinator, monitor and optional narrator. Workers retry busy providers and can move to a fallback model; see [Rate limits](#rate-limits-and-fallback-models). Other model errors pause the worker. Model context limits and quotas still apply.
+- **Capacity.** Up to 12 workers can join, in addition to the coordinator, monitor and optional narrator. You can [set a lower limit](#limit-the-number-of-workers). Workers retry busy providers and can move to a fallback model; see [Rate limits](#rate-limits-and-fallback-models). Other model errors pause the worker. Model context limits and quotas still apply.
 
 ## Models by role
 
@@ -120,7 +120,17 @@ A list normally starts every worker on its first model. Add `spread` to share th
 { "models": { "default": { "model": ["provider/model-id", "other/model-id", "third/model-id"], "spread": true } } }
 ```
 
-Each new worker starts on the model whose provider has the fewest live workers, skipping models that reached a limit; ties follow the list. This balances workers, not tokens. A worker keeps its model, and the rest of the list are its fallbacks. The coordinator sees the list and can pick from it when a task needs a certain model. `spread` applies only to the list it is written with: a role or project with its own `model` list doesn’t inherit it.
+Each new worker starts on the model whose provider has the fewest live workers, skipping models that reached a limit; ties follow the list. This balances workers, not tokens. A worker keeps its model, and the rest of the list are its fallbacks: when its model reaches a limit, it moves to the least used one. The coordinator sees the list and can pick from it when a task needs a certain model. `spread` applies only to the list it is written with: a role or project with its own `model` list doesn’t inherit it.
+
+### Limit the number of workers
+
+`maxWorkers` limits all live workers, and `max` those of one role:
+
+```json
+{ "maxWorkers": 4, "models": { "verifier": { "max": 1 }, "hard": { "max": 1 } } }
+```
+
+Here a second verifier can’t join, whatever its suffix: `verifier-api` counts too. The coordinator is told the limits, and adding a worker beyond them fails with the reason. Waiting and paused workers count; killed ones, the monitor and the narrator don’t. `max` on `default` counts only workers without a configured role. Workers that are already live stay when you lower a limit.
 
 ## Rate limits and fallback models
 
