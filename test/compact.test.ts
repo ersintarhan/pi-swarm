@@ -31,6 +31,7 @@ async function fixture(t: TestContext, options: {
   if (options.config) await writeFile(join(root, "swarm.json"), JSON.stringify(options.config));
   const saved = options.saved ?? [];
   const turns: Request[] = [];
+  const limits: (number | undefined)[] = [];
   const summaries: Request[] = [];
   const notes: string[] = [];
   const usage: string[] = [];
@@ -42,10 +43,11 @@ async function fixture(t: TestContext, options: {
     modelRegistry: {
       getAvailable: () => models,
       find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
-      streamSimple(model: (typeof models)[0], context: Context, opts?: { signal?: AbortSignal }) {
+      streamSimple(model: (typeof models)[0], context: Context, opts?: { signal?: AbortSignal; maxTokens?: number }) {
         const request = { model: model.id, context, text: JSON.stringify(context.messages) };
         const summarizing = request.text.includes("<conversation>");
         (summarizing ? summaries : turns).push(request);
+        if (!summarizing) limits.push(opts?.maxTokens);
         const stream = createAssistantMessageEventStream();
         void (async () => {
           const reply = summarizing
@@ -91,7 +93,7 @@ async function fixture(t: TestContext, options: {
     await s.manage({ action: "add", name: "dev", brief: "ORIGINAL BRIEF" });
     await s.waitForWorkers();
   };
-  return { s, add, turns, summaries, notes, usage, saved };
+  return { s, add, turns, limits, summaries, notes, usage, saved };
 }
 
 /** Every tool result must follow its call, or providers reject the request. */
@@ -238,6 +240,30 @@ test("a reply cut off by a full context compacts and is retried, or pauses the w
   await long.add();
   assert.equal(long.turns.length, 1);
   assert.ok(long.s.board.posts.some((p) => /Long answer/.test(p.body)));
+});
+
+test("a reply lost to the output limit gets a hint, and a second one in a row pauses the worker", async (t) => {
+  const lost = { read: "a", cut: true };
+  const once = await fixture(t, { replies: [lost, { read: "b" }, lost, { text: "Finished" }] });
+  await once.add();
+  assert.equal(once.turns.length, 4);
+  assert.ok(once.limits.every((limit) => limit === 40_000));
+  assertPaired(once.turns[1]);
+  assert.match(JSON.stringify(once.turns[1].context.messages.at(-1)), /Keep the next one short/);
+  assert.equal(once.s.member("dev").state, "waiting");
+
+  // Thinking alone, without a call or an answer, used to end the turn silently.
+  for (const reply of [lost, { text: "", cut: true }]) {
+    const twice = await fixture(t, { replies: [reply, reply, { text: "Recovered" }] });
+    await twice.add();
+    assert.equal(twice.turns.length, 2);
+    assert.equal(twice.s.member("dev").state, "paused");
+    assert.match(twice.s.board.posts.at(-1)!.body, /@coordinator Paused: two replies in a row hit the output limit/);
+    twice.s.post("coordinator", "@dev try a smaller step");
+    await twice.s.waitForWorkers();
+    assertPaired(twice.turns[2]);
+    assert.ok(twice.s.board.posts.some((post) => post.author === "dev" && /Recovered/.test(post.body)));
+  }
 });
 
 test("a history larger than the model is summarized in parts, with long tool arguments shortened", async (t) => {

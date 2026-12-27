@@ -144,6 +144,8 @@ A used-up quota isn’t retried. Give a role a list of models in `swarm.json` to
 
 The same happens when the retries run out. So does a model whose provider refuses requests from Pi (`client_attestation_denied`), without a retry. Swarm notes the change on the board and skips that model for other workers with a fallback, for 5 minutes when it was busy and 30 minutes otherwise. A worker stays on its fallback. Without a list, or for a model you name that isn’t in it, the worker pauses and tells the coordinator why. The coordinator’s own model is handled by Pi and never switched.
 
+A worker’s reply is limited to 40,000 output tokens, because a model can get stuck repeating itself up to its own, much higher limit. When a tool call is cut off, it isn’t run and the worker is told to keep the next reply short. After two in a row it pauses and tells the coordinator.
+
 ## Worker compaction
 
 Before each request, Swarm checks the worker’s context against Pi’s own compaction settings, including `compaction.modelOverrides`. When it is nearly full, older messages are replaced by a summary, also in the middle of a long turn. If a provider still reports an overflow, or cuts a reply off because the context is full, the worker compacts and retries once. A history too large for one summary request is summarized in parts. A worker also compacts right after a [checkpoint](#worker-checkpoints) that leaves more than 200K tokens, because its kept tool calls add up over a long assignment. The detail view keeps the whole conversation.

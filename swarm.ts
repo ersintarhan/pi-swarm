@@ -27,6 +27,9 @@ const reservedTools = new Set([
 ]);
 /** Checkpoints keep tool calls, so their effect shrinks. Above this one, a finished stage is the moment for a summary. */
 const CROWDED_TOKENS = 200_000;
+/** A model can loop until its own limit, for 20 minutes at 131K. The longest normal worker reply seen was 28K. */
+const MAX_OUTPUT_TOKENS = 40_000;
+const outputLimit = "Two replies in a row hit the output limit";
 const contextFull = "Context is full and could not be compacted";
 const assignFirst = 'Assign a worker first. Call swarm with action "add", a name and a brief, or mention an existing worker via post_to_board.';
 
@@ -236,6 +239,8 @@ export class Swarm {
   private checkpointBase = new Map<string, number>();
   private overflowed = new Set<string>();
   private compactionFailed = new Set<string>();
+  /** Workers whose turn was ended because they kept running into the output limit. */
+  private runaway = new Set<string>();
   private stores = new Map<string, Parameters<typeof workerCodemode>[2]>();
   private narrating?: Promise<void>;
   private snapshot?: Overview;
@@ -811,6 +816,7 @@ export class Swarm {
         if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
         const last = agent.state.messages.at(-1);
         if (this.cutOff(agent, last)) throw new Error(contextFull);
+        if (this.runaway.has(m.name)) throw new Error(outputLimit);
         if (!observer(m.name) && last?.role === "assistant" && !this.board.posts.slice(before).some((p) => p.author === m.name && !this.notices.has(p.id))) {
           const reply = last.content
             .filter((p) => p.type === "text")
@@ -834,6 +840,7 @@ export class Swarm {
       this.inbox.delete(m.name);
       this.publicTurns.delete(m.name);
       this.overflowed.delete(m.name);
+      this.runaway.delete(m.name);
       this.retryAt.delete(m.name);
       if (this.active && this.board.members.get(m.name)?.state !== "killed") {
         if (m.state === "working") m.state = "waiting";
@@ -893,6 +900,8 @@ export class Swarm {
   private pauseReason({ model, error = "" }: Member) {
     if (error === contextFull || isContextOverflow({ stopReason: "error", errorMessage: error } as AssistantMessage))
       return "Paused: my context is full and compacting it failed. Waking me or switching my model is unlikely to help. Add a new worker and hand over my assignment.";
+    if (error === outputLimit)
+      return "Paused: two replies in a row hit the output limit, so the last one was lost. Wake me with a smaller step, switch my model if the user agrees, or hand my assignment to a new worker.";
     const kind = limitKind(error);
     if (kind === "quota") return `Paused: ${model} reached its usage limit. Waking this worker won't help until the limit resets. Switch its model if the user agrees.`;
     if (kind === "refused") return `Paused: the provider of ${model} doesn't accept this model from Pi. Waking this worker won't help. Switch its model if the user agrees.`;
@@ -1116,6 +1125,7 @@ export class Swarm {
     const model = this.resolveModel(m.model);
     const skills = this.skills(m);
     const section = m.codemode ? this.workerTools(m).section : undefined;
+    let cutReplies = 0;
     const agent: Agent = new Agent({
       // The board keeps everything. Only the request is thinned, the same way each time to keep the prompt cache.
       transformContext: async (messages) => thin(messages),
@@ -1134,7 +1144,28 @@ export class Swarm {
       sessionId: crypto.randomUUID(),
       toolExecution: "sequential",
       streamFn: (model, context, opts) =>
-        this.ctx.modelRegistry.streamSimple(model, context, { ...opts, maxRetries: 0 }),
+        this.ctx.modelRegistry.streamSimple(model, context, {
+          ...opts,
+          maxRetries: 0,
+          maxTokens: Math.min(opts?.maxTokens ?? model.maxTokens ?? MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+        }),
+      finishTurn: ({ message }) => {
+        // A cut answer with text is still posted, and a full context is compacted instead.
+        const lost = message.stopReason === "length" && !this.cutOff(agent, message) &&
+          (message.content.some((part) => part.type === "toolCall") || !message.content.some((part) => part.type === "text" && part.text.trim()));
+        cutReplies = lost ? cutReplies + 1 : 0;
+        if (!lost) return undefined;
+        if (cutReplies > 1) {
+          this.runaway.add(m.name);
+          return { action: "end" };
+        }
+        agent.steer({
+          role: "user",
+          content: [{ type: "text", text: "[Swarm: your last reply hit the output limit and nothing in it was run. Keep the next one short: a brief board post with details in a file, or one large file written in several steps.]" }],
+          timestamp: Date.now(),
+        });
+        return undefined;
+      },
       initialState: {
         model,
         thinkingLevel: m.level,
