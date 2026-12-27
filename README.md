@@ -142,7 +142,7 @@ A used-up quota isn’t retried. Give a role a list of models in `swarm.json` to
 { "models": { "verifier": { "model": ["provider/model-id", "other/model-id"] } } }
 ```
 
-The same happens when the retries run out. Swarm notes the change on the board and skips the limited model for other workers with a fallback, for 30 minutes after a used-up quota and 5 minutes otherwise. A worker stays on its fallback. Without a list, or for a model you name that isn’t in it, the worker pauses and tells the coordinator why. The coordinator’s own model is handled by Pi and never switched.
+The same happens when the retries run out. So does a model whose provider refuses requests from Pi (`client_attestation_denied`), without a retry. Swarm notes the change on the board and skips that model for other workers with a fallback, for 5 minutes when it was busy and 30 minutes otherwise. A worker stays on its fallback. Without a list, or for a model you name that isn’t in it, the worker pauses and tells the coordinator why. The coordinator’s own model is handled by Pi and never switched.
 
 ## Worker compaction
 

@@ -153,6 +153,19 @@ test("a worker's checkpoint shortens its next request, stays readable and surviv
   assert.match(again.requests[0], /SUMMARY/);
 });
 
+test("a long checkpoint name is shortened and a long summary is kept whole", async (t) => {
+  const name = `${"n".repeat(79)}🐝 and more`;
+  const summary = "S".repeat(24_000);
+  const { s, requests } = await fixture(t, [[read], [["checkpoint", { name, summary }]], [["checkpoint", { name }]], [["checkpoint", { name: "over", summary: `${summary}S` }]]]);
+  s.start("goal");
+  await s.manage({ action: "add", name: "dev", brief: "work" });
+  await s.waitForWorkers();
+  assert.doesNotMatch(requests[2], /x{24000}/);
+  assert.match(requests[2], /Checkpoint \\"n{79}\\" saved/);
+  assert.match(requests[3], /"text":"S{24000}"/);
+  assert.match(requests[4], /at most 24000 characters/);
+});
+
 test("a growing context brings one reminder per 40K tokens, and none right after a checkpoint", async (t) => {
   // Each read adds about 15K tokens.
   const { s, requests } = await fixture(t, [[read], [read], [read], [read], [read], [mark], [read], [read]], { output: 60_000 });

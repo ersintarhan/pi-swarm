@@ -99,8 +99,8 @@ function tool<S extends TSchema>(
 
 function checkpointTool(get: () => Swarm, member: string): AgentTool<any> {
   const parameters = Type.Object({
-    name: Type.Optional(Type.String({ pattern: "\\S", maxLength: 80, description: "Short name of the finished stage" })),
-    summary: Type.Optional(Type.String({ maxLength: 12000, description: "At most 8000 characters. What is done and decided, files changed, findings and exact values you still need" })),
+    name: Type.Optional(Type.String({ pattern: "\\S", description: "Short name of the finished stage" })),
+    summary: Type.Optional(Type.String({ maxLength: 24000, description: "At most 8000 characters. What is done and decided, files changed, findings and exact values you still need" })),
   });
   return {
     name: "checkpoint",
@@ -108,7 +108,9 @@ function checkpointTool(get: () => Swarm, member: string): AgentTool<any> {
     description: "Save a finished stage of your work. Older tool output is then cleared from your context, so the summary must hold what you still need. With only a name, reads that checkpoint again; without arguments, lists them.",
     parameters,
     executionMode: "sequential",
-    async execute(_id, { name, summary }: Static<typeof parameters>) {
+    async execute(_id, { name: given, summary }: Static<typeof parameters>) {
+      // Shortened instead of refused: a refusal makes the model write the whole summary again.
+      const name = given?.slice(0, 80).replace(/\p{Surrogate}$/u, "");
       const reply = (text: string, anchor?: object) => ({ content: [{ type: "text" as const, text }], details: anchor ? { anchor } : {} });
       if (summary?.trim()) {
         if (!name) throw new Error("Name the checkpoint.");
@@ -850,6 +852,7 @@ export class Swarm {
       return "Paused: my context is full and compacting it failed. Waking me or switching my model is unlikely to help. Add a new worker and hand over my assignment.";
     const kind = limitKind(error);
     if (kind === "quota") return `Paused: ${model} reached its usage limit. Waking this worker won't help until the limit resets. Switch its model if the user agrees.`;
+    if (kind === "refused") return `Paused: the provider of ${model} doesn't accept this model from Pi. Waking this worker won't help. Switch its model if the user agrees.`;
     if (kind === "busy") return `Paused: ${model} stayed busy or unreachable after several retries. Try again later, or switch its model if the user agrees.`;
     return "Paused after an error. Check the member details before retrying.";
   }
@@ -899,11 +902,11 @@ export class Swarm {
         this.overflowed.add(m.name);
       } else {
         const next = this.fallback(m, tried);
-        const known = !!next && this.limits.isExhausted(m.model);
-        const kind = known ? "quota" : limitKind(message);
+        const known = next && this.limits.exhausted(m.model);
+        const kind = known || limitKind(message);
         if (!kind) return giveUp();
         const retry = this.settings().getRetrySettings();
-        if (kind === "busy" && retry.enabled && attempts < retry.maxRetries) {
+        if (!known && kind === "busy" && retry.enabled && attempts < retry.maxRetries) {
           const delay = retryDelayMs(retry, ++attempts);
           if (isThrottled(message)) this.limits.hold(failed.provider, delay);
           else this.retryAt.set(m.name, Date.now() + delay);
@@ -912,7 +915,7 @@ export class Swarm {
           if (!next) return giveUp();
           tried.add(m.model);
           attempts = 0;
-          agent = this.switchModel(m, next, kind === "quota" ? "usage limit reached" : "busy or unreachable");
+          agent = this.switchModel(m, next, { quota: "usage limit reached", refused: "refused by the provider", busy: "busy or unreachable" }[kind]);
         }
       }
       await agent.continue();

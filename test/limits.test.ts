@@ -8,6 +8,7 @@ import { limitKind } from "../limits.ts";
 import { Swarm } from "../swarm.ts";
 
 const busy = "429 rate limit exceeded";
+const refused = "Meta rejected this Muse Code subscription request (client_attestation_denied).";
 const spent = '{"error":{"code":"1308","message":"Usage limit reached for 5 hour"}}';
 type Request = { model: string; worker: string; at: number; text: string };
 
@@ -66,6 +67,7 @@ test("limits are told apart from faulty requests", () => {
   assert.equal(limitKind("fetch failed"), "busy");
   assert.equal(limitKind(spent), "quota");
   assert.equal(limitKind("insufficient_quota"), "quota");
+  assert.equal(limitKind(refused), "refused");
   assert.equal(limitKind("400 invalid tool schema"), undefined);
   assert.equal(limitKind("401 invalid x-api-key"), undefined);
 });
@@ -123,6 +125,34 @@ test("a spent quota moves to the fallback without waiting, and the team learns f
   assert.deepEqual(requests.slice(2).map((r) => r.model), ["b/two"]);
 });
 
+test("a model the provider refuses moves to the fallback at once, and later workers skip it", async (t) => {
+  const { s, add, requests, notes } = await fixture(t, {
+    models: { default: { model: ["a/one", "b/two"] } },
+    reply: ({ model }) => model === "a/one" ? refused : undefined,
+  });
+  await add("dev");
+  await s.waitForWorkers();
+  await add("next");
+  await s.waitForWorkers();
+  assert.deepEqual(requests.map((r) => r.model), ["a/one", "b/two", "b/two"]);
+  assert.ok(notes.some((n) => /@dev: Switched from a\/one to b\/two: refused by the provider/.test(n)));
+});
+
+test("a worker already on a refused model leaves it with the same reason", async (t) => {
+  const { s, add, requests, notes } = await fixture(t, {
+    models: { default: { model: ["a/one", "b/two"] } },
+    reply: ({ model, worker }) => model === "a/one" && worker === "first" ? refused : undefined,
+  });
+  await add("second");
+  await s.waitForWorkers();
+  await add("first");
+  await s.waitForWorkers();
+  s.wake(s.member("second"), { text: "more" });
+  await s.waitForWorkers();
+  assert.equal(requests.filter((r) => r.model === "a/one" && r.worker === "second").length, 1);
+  assert.ok(notes.some((n) => /@second: Switched from a\/one to b\/two: refused by the provider/.test(n)), notes.join("\n"));
+});
+
 test("spread skips a model that reached its limit", async (t) => {
   const { s, add } = await fixture(t, {
     models: { default: { model: ["a/one", "b/two"], spread: true } },
@@ -160,7 +190,7 @@ test("exhausted retries use the fallback too; every model failing pauses with th
 });
 
 test("without a configured fallback the model never changes, and other errors aren't retried", async (t) => {
-  for (const [error, count, reason] of [[spent, 1, /usage limit/], [busy, 3, /stayed busy/], ["400 bad schema", 1, /after an error/]] as const) {
+  for (const [error, count, reason] of [[spent, 1, /usage limit/], [busy, 3, /stayed busy/], [refused, 1, /doesn't accept this model from Pi/], ["400 bad schema", 1, /after an error/]] as const) {
     const { s, add, requests, posts } = await fixture(t, { reply: () => error });
     await add("dev");
     await s.waitForWorkers();

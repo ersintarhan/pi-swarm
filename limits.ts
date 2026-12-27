@@ -3,10 +3,15 @@ import { isRetryableAssistantError, type AssistantMessage } from "@earendil-work
 
 // Limits that last hours. Pi refuses to retry these but doesn't export the distinction.
 const quota = /quota|usage.?limit|allowance|limit (?:has been |was )?reached|out of budget|billing|available balance|insufficient|"code"\s*:\s*"?1308(?!\d)|not available on .* plan/i;
+// The provider doesn't accept this model from Pi, however often it is asked.
+const refused = /client_attestation_denied/i;
 const throttled = /(?<![a-z0-9])(?:429|529)(?![a-z0-9])|rate.?limit|too many requests|overloaded|throttl|busy|at capacity|high demand|ResourceExhausted/i;
 
-/** "quota" needs another model or a long wait, "busy" passes by itself. Undefined: the request itself is at fault. */
-export function limitKind(errorMessage: string): "quota" | "busy" | undefined {
+export type LimitKind = "quota" | "busy" | "refused";
+
+/** "quota" needs another model or a long wait, "refused" another model, "busy" passes by itself. Undefined: the request itself is at fault. */
+export function limitKind(errorMessage: string): LimitKind | undefined {
+  if (refused.test(errorMessage)) return "refused";
   if (isRetryableAssistantError({ stopReason: "error", errorMessage } as AssistantMessage)) return "busy";
   return quota.test(errorMessage) ? "quota" : undefined;
 }
@@ -16,7 +21,7 @@ export const isThrottled = (errorMessage: string) => throttled.test(errorMessage
 /** What the team has learned about its providers, so workers don't each run into the same limit. */
 export class Limits {
   private pauses = new Map<string, { until: number; next: number; spacing: number }>();
-  private spent = new Map<string, number>();
+  private spent = new Map<string, { until: number; kind: LimitKind }>();
 
   /** Pauses every worker on this provider. */
   hold(provider: string, ms: number) {
@@ -40,11 +45,17 @@ export class Limits {
     }
   }
 
-  exhaust(model: string, kind: "quota" | "busy") {
-    this.spent.set(model, Date.now() + (kind === "quota" ? 30 : 5) * 60_000);
+  exhaust(model: string, kind: LimitKind) {
+    this.spent.set(model, { until: Date.now() + (kind === "busy" ? 5 : 30) * 60_000, kind });
+  }
+
+  /** Why the model is skipped for now, if it is. */
+  exhausted(model: string) {
+    const spent = this.spent.get(model);
+    return spent && spent.until > Date.now() ? spent.kind : undefined;
   }
 
   isExhausted(model: string) {
-    return (this.spent.get(model) ?? 0) > Date.now();
+    return !!this.exhausted(model);
   }
 }
