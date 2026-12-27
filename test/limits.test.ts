@@ -4,7 +4,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Context 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { limitKind } from "../limits.ts";
+import { limitKind, Limits } from "../limits.ts";
 import { Swarm } from "../swarm.ts";
 
 const busy = "429 rate limit exceeded";
@@ -212,4 +212,15 @@ test("killing a waiting worker ends its wait", async (t) => {
   await s.manage({ action: "kill", name: "dev" });
   await s.waitForWorkers();
   assert.equal(requests.length, 1);
+});
+
+test("a busy error doesn't shorten the pause of a model without quota", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const limits = new Limits();
+  limits.exhaust("m/a", "quota");
+  limits.exhaust("m/a", "busy");
+  t.mock.timers.tick(6 * 60_000);
+  assert.equal(limits.exhausted("m/a"), "quota");
+  t.mock.timers.tick(25 * 60_000);
+  assert.equal(limits.exhausted("m/a"), undefined);
 });

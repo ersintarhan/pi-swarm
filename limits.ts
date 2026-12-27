@@ -46,7 +46,9 @@ export class Limits {
   }
 
   exhaust(model: string, kind: LimitKind) {
-    this.spent.set(model, { until: Date.now() + (kind === "busy" ? 5 : 30) * 60_000, kind });
+    const until = Date.now() + (kind === "busy" ? 5 : 30) * 60_000;
+    // Another worker may still report the model as busy after its quota ran out. That must not bring it back sooner.
+    if (until > (this.spent.get(model)?.until ?? 0)) this.spent.set(model, { until, kind });
   }
 
   /** Why the model is skipped for now, if it is. */
