@@ -22,7 +22,7 @@ Restart Pi after installing. Update with `pi update`. Remove the original pi-swa
 
 **From source:** To try this checkout, run `npm ci` and `pi -e ./index.ts` in the repository instead of loading the published extension.
 
-In Pi, explicitly start a swarm with a task. `/swarm` automatically loads an original coordination skill adapted from Antigravity’s built-in Swarm practices: prioritize work that unblocks other workers, verify integrated changes, and keep the team on standby. Swarm loads role instructions only where needed, not as global `/skill:` commands. [Comparison with Antigravity CLI](https://github.com/marshamonkey25-hue/pi-swarm-board/blob/main/docs/antigravity-swarm.md).
+In Pi, explicitly start a swarm with a task. `/swarm` automatically loads an original coordination skill adapted from Antigravity’s built-in Swarm practices: prioritize work that unblocks other workers, verify integrated changes, and keep the team on standby. Swarm loads role instructions only where needed, not as global `/skill:` commands. [Comparison with Antigravity CLI](docs/antigravity-swarm.md).
 
 For example:
 

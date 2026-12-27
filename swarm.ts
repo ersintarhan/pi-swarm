@@ -4,10 +4,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import timers from "node:timers/promises";
 import { Agent, type AgentMessage, type AgentToolParams, type AgentTool } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, isContextOverflow, retryDelayMs, StringEnum, type Api, type AssistantMessage, type ImageContent, type Model, type ToolResultMessage } from "@earendil-works/pi-ai";
-import { calculateContextTokens, formatSkillsForPrompt, SettingsManager, shouldCompact, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { calculateContextTokens, convertToLlm, formatSkillsForPrompt, SettingsManager, shouldCompact, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { Board, formatPost, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
+import { Board, formatPost, mentions, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
 import { anchorOf, markCheckpoints, REMIND_TOKENS, thin } from "./checkpoint.ts";
 import { contextTokens, cutIndex, summarize } from "./compact.ts";
 import { limitReached, loadConfig, roleConfig, type RoleModels } from "./config.ts";
@@ -38,6 +38,18 @@ export function bundledSkill(role: "pi-swarm-coordinator" | "swarm_pane" | "swar
   const body = stripFrontmatter(readFileSync(path, "utf8")).trim();
   if (!body) throw new Error(`Empty ${role} SKILL.md`);
   return body;
+}
+
+/** What the coordinator's model sees now, after Pi's own compaction, without the turn that is adding the worker. */
+function coordinatorContext(source: AgentMessage[]) {
+  const messages = convertToLlm(source.filter((m) =>
+    ["user", "assistant", "toolResult", "compactionSummary", "branchSummary"].includes(m.role)));
+  const last = messages.findLastIndex((m) => m.role === "assistant");
+  const reply = messages[last];
+  if (reply?.role !== "assistant") return messages;
+  const answered = new Set(messages.slice(last).map((m) => m.role === "toolResult" ? m.toolCallId : undefined));
+  // Other calls of that turn may already have a result.
+  return reply.content.some((part) => part.type === "toolCall" && !answered.has(part.id)) ? messages.slice(0, last) : messages;
 }
 
 // Match Pi's path normalization before checking or rebasing the worker's input.
@@ -618,13 +630,9 @@ export class Swarm {
       m.fork = fork?.name;
       this.board.update(m);
       if (fork) {
-        const source =
-          fork.name === "coordinator"
-            ? this.ctx.sessionManager.getBranch().flatMap((e) => (e.type === "message" ? [e.message] : []))
-            : this.board.context(fork.name);
-        const messages = source.filter((m) => ["user", "assistant", "toolResult"].includes(m.role));
-        // The coordinator may be in the middle of the add tool call.
-        if (messages.at(-1)?.role === "assistant" && fork.name === "coordinator") messages.pop();
+        const messages = fork.name === "coordinator"
+          ? coordinatorContext(this.ctx.sessionManager.buildSessionProjection().messages)
+          : this.board.context(fork.name).filter((m) => ["user", "assistant", "toolResult"].includes(m.role));
         this.board.record({ type: "history", name: worker, messages });
       }
       lines.push(this.assign(m), ...this.missing(m));
@@ -654,7 +662,7 @@ export class Swarm {
     if (stage === "done") this.doneReports.add(author);
     else this.doneReports.delete(author);
     for (const name of post.to) {
-      if (name === author || (name === "monitor" && !message.includes("@monitor"))) continue;
+      if (name === author || (name === "monitor" && !mentions(message).includes("monitor"))) continue;
       this.wake(this.member(name), { text: formatPost(post), post: post.id });
     }
     return [`Posted #${post.id}`, ...warnings].join(" · ");
@@ -1056,7 +1064,9 @@ export class Swarm {
     if (!m.readOnly || !inspect.includes(name)) return;
     const raw = workerPath((args as { path?: string }).path);
     if (/^(?:~|file:\/\/)/i.test(raw)) return "Use workspace paths";
-    const dest = await realpath(resolve(m.cwd, raw));
+    // A missing file has no real path. Judge where it would be, and let the tool itself report it.
+    const target = resolve(await realpath(m.cwd), raw);
+    const dest = await realpath(target).catch(() => target);
     const roots = await Promise.all([m.cwd, ...this.skills(m).map((skill) => skill.baseDir)].map((root) => realpath(root)));
     const inside = roots.some((root) => {
       const path = relative(root, dest);

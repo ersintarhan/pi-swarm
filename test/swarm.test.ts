@@ -10,7 +10,7 @@ import {
   type ToolCall,
 } from "@earendil-works/pi-ai";
 import { runToolCall } from "@earendil-works/pi-agent-core";
-import { createCodingTools, createReadOnlyTools, initTheme, type ExtensionAPI, type ExtensionContext, type Theme, type ThemeStyle } from "@earendil-works/pi-coding-agent";
+import { createCodingTools, createReadOnlyTools, initTheme, SessionManager, type ExtensionAPI, type ExtensionContext, type Theme, type ThemeStyle } from "@earendil-works/pi-coding-agent";
 import { colorToHex, getCapabilities, setCapabilities, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { mentions, type BoardEvent } from "../board.ts";
 import { anchorOf } from "../checkpoint.ts";
@@ -1041,4 +1041,47 @@ test("only workers get the combined post; a rejected one posts nothing and doesn
   const fields = (name: string) => Object.keys(boardTools(() => s, name).find((tool) => tool.name === "post_to_board")!.parameters.properties);
   assert.deepEqual(fields("dev"), ["message", "status", "checkpoint", "wait"]);
   for (const name of ["coordinator", "monitor"]) assert.deepEqual(fields(name), ["message", "status"]);
+});
+
+test("a coordinator fork starts from the compacted conversation, without the unfinished turn", async (t) => {
+  const { s, calls } = fixture(t);
+  const session = SessionManager.inMemory(process.cwd());
+  const reply = (...content: AssistantMessage["content"]) => session.appendMessage({
+    role: "assistant", provider: "mock", api: "openai-completions", model: "one", content, stopReason: "toolUse", timestamp: 1,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  } as AssistantMessage);
+  const user = (text: string) => session.appendMessage({ role: "user", content: text, timestamp: 1 });
+  user("OLD TASK");
+  reply({ type: "text", text: "OLD ANSWER" });
+  session.appendCompaction("SHORT SUMMARY", user("RECENT TASK"), 1000);
+  reply({ type: "text", text: "RECENT ANSWER" });
+  const read = call("read", { path: "a" });
+  reply(read, call("swarm", { action: "add" }));
+  session.appendMessage({ role: "toolResult", toolCallId: read.id, toolName: "read", content: [{ type: "text", text: "SIBLING" }], isError: false, timestamp: 1 });
+  Object.assign(s.ctx, { sessionManager: session });
+  await s.manage({ action: "add", name: "copy", brief: "take over", fork: "coordinator" });
+  await s.waitForWorkers();
+  const sent = JSON.stringify(calls[0].messages);
+  assert.match(sent, /SHORT SUMMARY.*RECENT TASK.*RECENT ANSWER.*take over/);
+  assert.doesNotMatch(sent, /OLD TASK|OLD ANSWER|SIBLING/);
+});
+
+test("a mention of the monitor wakes it whatever its case, but a quoted one doesn't", async (t) => {
+  const { s } = fixture(t);
+  await s.manage({ action: "add", name: "dev", brief: "inspect" });
+  await s.waitForWorkers();
+  s.post("coordinator", "@all see `@monitor`");
+  await s.waitForWorkers();
+  assert.equal(s.agents.has("monitor"), false);
+  s.post("coordinator", "@Monitor check the team");
+  await s.waitForWorkers();
+  assert.ok(s.agents.has("monitor"));
+});
+
+test("a read-only worker gets the workspace rule for a missing file outside, and the tool's error inside", async (t) => {
+  const { s, calls } = fixture(t, [call("read", { path: "../missing-outside" }), call("read", { path: "missing-inside" })]);
+  await s.manage({ action: "add", name: "audit", readOnly: true, brief: "inspect" });
+  await s.waitForWorkers();
+  assert.match(JSON.stringify(calls[1].messages.at(-1)), /Outside worker workspace/);
+  assert.match(JSON.stringify(calls[2].messages.at(-1)), /ENOENT|not found/i);
 });
