@@ -19,6 +19,8 @@ export type Member = {
   /** Extra Pi tools and skills from the role in swarm.json. */
   tools?: string[];
   skills?: string[];
+  /** Whether workspace tools are reached through scripts instead of one call each. */
+  codemode?: boolean;
   fork?: string;
   narrator?: boolean;
   state: "working" | "waiting" | "paused" | "killed";

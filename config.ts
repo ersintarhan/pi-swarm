@@ -14,6 +14,7 @@ const roleSchema = Type.Object({
   thinking: Type.Optional(Type.Union(levels.map((level) => Type.Literal(level)))),
   tools: Type.Optional(names),
   skills: Type.Optional(names),
+  codemode: Type.Optional(Type.Boolean()),
   max: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
 }, { additionalProperties: false });
 const configSchema = Type.Object({
@@ -24,7 +25,7 @@ const configSchema = Type.Object({
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 /** Models after the first are fallbacks, used when the one before reaches a limit. With spread, workers start on different ones. */
-export type RoleConfig = { model?: string | string[]; spread?: boolean; thinking?: ThinkingLevel; tools?: string[]; skills?: string[]; max?: number };
+export type RoleConfig = { model?: string | string[]; spread?: boolean; thinking?: ThinkingLevel; tools?: string[]; skills?: string[]; codemode?: boolean; max?: number };
 export type RoleModels = Record<string, RoleConfig>;
 type SwarmFile = { maxWorkers?: number; models?: RoleModels; compaction?: { model?: string | string[] } };
 export type SwarmConfig = { models: RoleModels; compactionModels: string[]; maxWorkers: number };

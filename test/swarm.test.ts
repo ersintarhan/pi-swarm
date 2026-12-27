@@ -13,7 +13,8 @@ import { runToolCall } from "@earendil-works/pi-agent-core";
 import { createCodingTools, createReadOnlyTools, initTheme, type ExtensionAPI, type ExtensionContext, type Theme, type ThemeStyle } from "@earendil-works/pi-coding-agent";
 import { colorToHex, getCapabilities, setCapabilities, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { mentions, type BoardEvent } from "../board.ts";
-import { Swarm } from "../swarm.ts";
+import { anchorOf } from "../checkpoint.ts";
+import { boardTools, Swarm } from "../swarm.ts";
 import { BoardView, tray } from "../ui.ts";
 
 function fixture(t: TestContext, replies: (ToolCall | string | Error)[] = [], extraTools?: unknown) {
@@ -268,7 +269,7 @@ test("worker requests a coordinator decision on the board and keeps private repl
   assert.equal(worker.state, "waiting");
   assert.equal(worker.stage, "blocked");
   assert.match(s.reports.at(-1)!, /Decide which file/);
-  assert.match(s.agents.get("docs")!.state.systemPrompt!, /post the blocker to @coordinator and then call swarm_wait/);
+  assert.match(s.agents.get("docs")!.state.systemPrompt!, /post the blocker to @coordinator with wait/);
   assert.match(s.agents.get("docs")!.state.systemPrompt!, /user's language/);
   const count = calls.length;
   s.post("coordinator", "Unaddressed update");
@@ -998,4 +999,46 @@ test("a mention during swarm_wait starts a new turn instead of being lost", asyn
   await s.waitForWorkers();
   assert.equal(calls.length, 2);
   assert.match(JSON.stringify(calls[1].messages), /One more thing/);
+});
+
+test("one post can report, save a checkpoint and end the turn", async (t) => {
+  const report = call("post_to_board", { message: "@coordinator Verified", status: "done", checkpoint: { name: "stage", summary: "KEEP" }, wait: true });
+  const { s, calls } = fixture(t, [report]);
+  await s.manage({ action: "add", name: "dev", brief: "inspect" });
+  await s.waitForWorkers();
+  assert.equal(calls.length, 1);
+  assert.equal(s.member("dev").state, "waiting");
+  assert.equal(s.member("dev").stage, "done");
+  assert.match(s.board.posts.at(-1)!.body, /Verified/);
+  assert.ok(s.board.history.get("dev")!.some((message) => anchorOf(message)?.summary === "KEEP"));
+  assert.doesNotMatch(s.board.posts.at(-1)!.body, /KEEP/);
+  await s.manage({ action: "finish", summary: "Checked" });
+  assert.equal(s.board.completed, true);
+});
+
+test("a mention that arrives during a post with wait starts a new turn", async (t) => {
+  const { s, calls } = fixture(t, [call("post_to_board", { message: "@coordinator First part", wait: true }), "Second part"]);
+  const wait = s.wait.bind(s);
+  let posted = false;
+  s.wait = (name: string) => {
+    if (!posted) s.post("coordinator", "@dev One more thing");
+    posted = true;
+    return wait(name);
+  };
+  await s.manage({ action: "add", name: "dev", brief: "inspect" });
+  await s.waitForWorkers();
+  assert.equal(calls.length, 2);
+  assert.match(JSON.stringify(calls[1].messages), /One more thing/);
+});
+
+test("only workers get the combined post; a rejected one posts nothing and doesn't park", async (t) => {
+  const bad = call("post_to_board", { message: "@coordinator Half", checkpoint: { name: "stage" }, wait: true });
+  const { s, calls } = fixture(t, [bad, "Finished"]);
+  await s.manage({ action: "add", name: "dev", brief: "inspect" });
+  await s.waitForWorkers();
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(JSON.stringify(s.board.posts), /Half/);
+  const fields = (name: string) => Object.keys(boardTools(() => s, name).find((tool) => tool.name === "post_to_board")!.parameters.properties);
+  assert.deepEqual(fields("dev"), ["message", "status", "checkpoint", "wait"]);
+  for (const name of ["coordinator", "monitor"]) assert.deepEqual(fields(name), ["message", "status"]);
 });

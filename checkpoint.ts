@@ -11,7 +11,8 @@ const HEAD_CHARS = 80;
 export const REMIND_TOKENS = 40_000;
 
 export function anchorOf(message: AgentMessage): Anchor | undefined {
-  if (message.role !== "toolResult" || message.toolName !== "checkpoint" || message.isError) return;
+  // A worker can also save one with its board post.
+  if (message.role !== "toolResult" || !["checkpoint", "post_to_board"].includes(message.toolName) || message.isError) return;
   const anchor = (message.details as { anchor?: Partial<Anchor> } | undefined)?.anchor;
   return typeof anchor?.name === "string" && typeof anchor.summary === "string" ? (anchor as Anchor) : undefined;
 }

@@ -162,6 +162,8 @@ If every model fails, the worker continues with its full context and tries again
 
 Workers can save a finished stage with `checkpoint`: a name and a summary of what is done and what they still need. Older tool output and reasoning is then left out of their requests, without a summary by another model. Their tool calls stay, the detail view keeps everything, and a worker can read its checkpoints again, also after a compaction. Less than about 5K tokens of old output isn’t cleared, because it would cost more in prompt cache than it saves.
 
+A worker can also save a checkpoint with its board post, and end its turn with the same call (`checkpoint` and `wait` on `post_to_board`). Each separate call would send its whole context again.
+
 A worker whose context grew by 40K tokens without a checkpoint gets a one-line reminder. It decides itself whether a stage is finished.
 
 ## Tools and skills by role
@@ -178,6 +180,16 @@ A role in `swarm.json` can also list Pi tools and skills:
 ```
 
 `tools` holds exact Pi tool names and replaces [`swarm.extraTools`](#extra-tools-for-all-subagents) for that role; `[]` gives none. Workers see the name, description and path of each listed skill and read it when it fits; without `skills` they see none. A role’s list replaces the one in `default`, and a project’s list the global one. `monitor` and `narrator` don’t inherit either from `default`. Names that Pi doesn’t have are reported when the worker is added. As with models, changes apply to workers added later.
+
+## Codemode for workers
+
+Workers normally call one workspace tool at a time. With `codemode`, a role reaches them through scripts instead, so one request can make several calls and return only what matters:
+
+```json
+{ "models": { "default": { "codemode": true }, "verifier": { "codemode": false } } }
+```
+
+Scripts reach only the worker’s own workspace and extra tools, in its own directory and with its read-only limits, and each call still goes through Pi’s hooks. Board tools and `checkpoint` stay separate. This doesn’t depend on codemode in the coordinator’s session. Values kept with `store()` are lost when Pi restarts. Pi runs two scripts at once by default; Swarm raises that to 14 unless `PI_CODEMODE_MAX_WORKERS` is set. The monitor and the narrator never get it.
 
 ## Extra tools for all subagents
 
