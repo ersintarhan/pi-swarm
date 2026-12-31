@@ -298,7 +298,7 @@ export function overviewDir(root: string, sessionId: string, swarmId: string) {
   return join(root, segment(sessionId), segment(swarmId));
 }
 
-function privateDir(path: string) {
+export function privateDir(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const stat = lstatSync(path);
   if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {

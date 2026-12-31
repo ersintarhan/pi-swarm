@@ -33,7 +33,7 @@ function swarm(t: TestContext, base: Awaited<ReturnType<typeof fixture>>, more: 
       streamSimple() { throw new Error("offline"); },
     },
   } as unknown as ExtensionContext;
-  const s = new Swarm({ appendEntry() {}, getSettings: () => ({}) } as unknown as ExtensionAPI, ctx);
+  const s = new Swarm({ appendEntry() {}, appendUsage() {}, getSettings: () => ({}) } as unknown as ExtensionAPI, ctx);
   t.after(() => s.stop());
   s.start("goal");
   const picked = (name: string) => [s.member(name).model, s.member(name).level];

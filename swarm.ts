@@ -11,6 +11,7 @@ import { Board, formatPost, mentions, observer, stages, type BoardEvent, type Me
 import { anchorOf, markCheckpoints, REMIND_TOKENS, thin } from "./checkpoint.ts";
 import { contextTokens, cutIndex, summarize } from "./compact.ts";
 import { limitReached, loadConfig, roleConfig, roleModels, type RoleModel, type RoleModels } from "./config.ts";
+import { Journal, missing, readSegment, type Segment } from "./journal.ts";
 import { isThrottled, limitKind, Limits } from "./limits.ts";
 import { workerCodemode } from "./worker-codemode.ts";
 import { buildOverview, overviewDir, overviewWorkers, writeOverview, type Overview } from "./overview.ts";
@@ -236,6 +237,21 @@ export type Wake = { private?: boolean; text: string; post?: number; images?: Im
 /** The list from `first` on, then what came before it, so workers that start apart also fall back apart. */
 const startingAt = (models: string[], first: string) => [...models.slice(models.indexOf(first)), ...models.slice(0, models.indexOf(first))];
 
+type UsageRecord = Parameters<ExtensionAPI["appendUsage"]>[0];
+/** Requests that share one usage entry. */
+const USAGE_BATCH = 20;
+
+/** Adds up every number, also in nested costs. */
+function sum<T extends object>(a: T, b: T): T {
+  const total = { ...a } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(b)) {
+    const before = total[key];
+    if (typeof value === "number") total[key] = (typeof before === "number" ? before : 0) + value;
+    else if (value && typeof value === "object") total[key] = sum((before ?? {}) as object, value);
+  }
+  return total as T;
+}
+
 const postIds = (wakes: Wake[]) => wakes.flatMap((wake) => wake.post ?? []);
 
 export class Swarm {
@@ -273,6 +289,11 @@ export class Swarm {
   private workVersion = 0;
   private timer?: ReturnType<typeof setInterval>;
   private directTurn = false;
+  private journal?: Journal;
+  private journalFailed = false;
+  /** Written after the last recorded segment when Pi ended. Recorded once the worker goes on. */
+  private tails = new Map<string, Segment>();
+  private usage = new Map<string, { count: number; record: UsageRecord }>();
   visibleReply = false;
   private reminded = false;
   changed: (event?: BoardEvent) => void = () => {};
@@ -285,7 +306,12 @@ export class Swarm {
     this.ctx = ctx;
     this.board.save = (event) => {
       if (this.lifetime.signal.aborted) return;
-      pi.appendEntry("pi-swarm-v1", event);
+      if (event.type === "history") this.saveHistory(event);
+      else {
+        // A compaction counts the messages before it.
+        if (event.type === "compact") this.flushHistory(event.name);
+        pi.appendEntry("pi-swarm-v1", event);
+      }
       // Project public data only. Cursors, model transcripts and tool progress aren't Overview changes.
       const update = (event.type === "post" && !event.post.final) || event.type === "title" || event.type === "plan" ||
         (event.type === "member" && event.member.state === "killed");
@@ -294,6 +320,68 @@ export class Swarm {
       if (update) this.requestNarration();
       this.changed(event);
     };
+  }
+
+  /** Keeps the conversation in a file. Only its place goes into the session, once for many messages. */
+  private saveHistory(event: BoardEvent & { type: "history" }) {
+    const { name, messages } = event;
+    const file = this.ctx.sessionManager.getSessionFile?.();
+    if (file && this.board.id && !this.journal && !this.journalFailed)
+      this.journal = new Journal(file, this.ctx.sessionManager.getSessionId(), this.board.id);
+    const tail = this.tails.get(name);
+    if (tail) {
+      this.tails.delete(name);
+      this.saveSegment(name, tail);
+    }
+    if (this.journal) {
+      try {
+        this.saveSegment(name, this.journal.append(name, messages));
+        return;
+      } catch (e) {
+        for (const other of this.journal.names) this.flushHistory(other);
+        this.journal = undefined;
+        this.journalFailed = true;
+        this.ctx.ui.notify(`Swarm keeps worker conversations in the session, because their files can't be written: ${e}`, "warning");
+      }
+    }
+    this.pi.appendEntry("pi-swarm-v1", event);
+  }
+
+  private saveSegment(name: string, segment?: Segment) {
+    if (segment) this.pi.appendEntry("pi-swarm-v1", { type: "log", name, segment } satisfies BoardEvent);
+  }
+
+  private flushHistory(name: string) {
+    this.saveSegment(name, this.journal?.take(name));
+  }
+
+  /** One usage entry for several requests. The sums stay exact. */
+  private addUsage(record: UsageRecord) {
+    const key = JSON.stringify([record.note, record.provider, record.model]);
+    const open = this.usage.get(key);
+    if (open) {
+      open.record.usage = sum(open.record.usage, record.usage);
+      open.count++;
+    } else this.usage.set(key, { count: 1, record: { ...record } });
+    if ((open?.count ?? 1) >= USAGE_BATCH) this.flushUsage(key);
+  }
+
+  private flushUsage(key: string) {
+    const open = this.usage.get(key);
+    this.usage.delete(key);
+    if (open) this.pi.appendUsage(open.record);
+  }
+
+  private flushWorker(name: string) {
+    if (this.lifetime.signal.aborted) return;
+    this.flushHistory(name);
+    for (const [key, { record }] of [...this.usage]) if (record.note === name) this.flushUsage(key);
+  }
+
+  /** Saves everything held back, before the session is closed or left. */
+  flush() {
+    for (const name of this.board.members.keys()) this.flushWorker(name);
+    if (!this.lifetime.signal.aborted) this.board.saveTouched();
   }
 
   overview() {
@@ -396,15 +484,26 @@ export class Swarm {
     // Older versions resumed on every user question. Repair only a completed task
     // followed by resume and coordinator updates alone, never a worker wake or dispatch.
     let legacy: "resume" | "chat" | undefined;
-    for (const entry of this.ctx.sessionManager.getBranch()) {
-      if (entry.type !== "custom" || entry.customType !== "pi-swarm-v1") continue;
-      const event = entry.data as BoardEvent;
+    const last = new Map<string, Segment>();
+    const file = this.ctx.sessionManager.getSessionFile?.();
+    let lost = false;
+    const events = this.ctx.sessionManager.getBranch().flatMap((entry) =>
+      entry.type === "custom" && entry.customType === "pi-swarm-v1" ? [entry.data as BoardEvent] : []);
+    // A new swarm replaces the one before it, so don't read its files.
+    for (const event of events.slice(Math.max(0, events.findLastIndex((event) => event.type === "start")))) {
       if (event.type === "resume" && this.board.completed && this.board.posts.length > this.board.taskAfter && this.board.posts.at(-1)?.final)
         legacy = "resume";
       else if (legacy && event.type === "member" && event.member.name === "coordinator") legacy = "chat";
       else legacy = undefined;
-      this.board.apply(event);
+      if (event.type === "log") {
+        const messages = readSegment(event.segment, file);
+        lost ||= !messages;
+        last.set(event.name, event.segment);
+        this.board.apply({ type: "history", name: event.name, messages: messages ?? Array(event.segment.count).fill(missing) });
+      } else this.board.apply(event);
     }
+    if (lost) this.ctx.ui.notify("Swarm: some worker conversations are missing. Their files in the swarm folder beside the session are gone or were not copied with it.", "warning");
+    this.recoverTails(last, file);
     if (legacy === "chat") this.board.apply({ type: "complete" });
     for (const m of this.board.roster) {
       if (m.state === "working") m.state = "waiting";
@@ -416,6 +515,24 @@ export class Swarm {
       this.claims = Promise.allSettled(this.board.roster.filter((m) => m.state !== "killed").map((m) => claimCopy(m.cwd)));
       this.refreshOverview();
       this.watch();
+    }
+  }
+
+  /** Picks up messages that were written but not recorded, because Pi ended in the middle of a run. */
+  private recoverTails(last: Map<string, Segment>, file: string | undefined) {
+    if (!file || !this.board.id || !last.size) return;
+    // On another branch of the session tree the file can go on with recorded messages that don't belong here.
+    const ends = new Map<string, number>();
+    for (const entry of this.ctx.sessionManager.getEntries()) {
+      const event = entry.type === "custom" && entry.customType === "pi-swarm-v1" ? entry.data as BoardEvent : undefined;
+      if (event?.type === "log") ends.set(event.segment.file, Math.max(ends.get(event.segment.file) ?? 0, event.segment.end));
+    }
+    const journal = new Journal(file, this.ctx.sessionManager.getSessionId(), this.board.id);
+    for (const [name, segment] of last) {
+      const tail = ends.get(segment.file) === segment.end ? journal.tail(segment) : undefined;
+      if (!tail) continue;
+      this.board.apply({ type: "history", name, messages: tail.messages });
+      this.tails.set(name, tail.segment);
     }
   }
 
@@ -871,6 +988,7 @@ export class Swarm {
       this.overflowed.delete(m.name);
       this.runaway.delete(m.name);
       this.retryAt.delete(m.name);
+      this.flushWorker(m.name);
       if (this.active && this.board.members.get(m.name)?.state !== "killed") {
         if (m.state === "working") m.state = "waiting";
         m.activity = "";
@@ -1231,7 +1349,7 @@ In longer work, call checkpoint when a stage is finished and its raw output is n
       if (event.type === "message_end") {
         const message = event.message;
         if (message.role === "assistant")
-          this.pi.appendUsage({
+          this.addUsage({
             kind: "swarm",
             note: m.name,
             provider: message.provider,

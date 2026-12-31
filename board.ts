@@ -1,5 +1,6 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { summaryMessage, type Compaction } from "./compact.ts";
+import { missing, type Segment } from "./journal.ts";
 
 export const stages = ["working", "review", "waiting", "blocked", "failed", "done"] as const;
 export type Stage = (typeof stages)[number];
@@ -57,6 +58,8 @@ export type BoardEvent =
   | { type: "member"; member: Member }
   | { type: "post"; post: Post }
   | { type: "history"; name: string; messages: AgentMessage[] }
+  /** Messages kept in a file beside the session. */
+  | { type: "log"; name: string; segment: Segment }
   | { type: "compact"; name: string; compaction: Compaction }
   | { type: "title"; title: string }
   | { type: "dispatch"; state: "pending" | "warned"; goal?: string }
@@ -92,6 +95,7 @@ export class Board {
   posts: Post[] = [];
   history = new Map<string, AgentMessage[]>();
   compactions = new Map<string, Compaction>();
+  private touched = new Set<string>();
   save: (event: BoardEvent) => void = () => {};
 
   apply(event: BoardEvent) {
@@ -169,7 +173,10 @@ export class Board {
   context(name: string): AgentMessage[] {
     const log = this.history.get(name) ?? [];
     const compaction = this.compactions.get(name);
-    return compaction ? [summaryMessage(compaction), ...log.slice(compaction.from)] : [...log];
+    const tail = log.slice(compaction?.from ?? 0);
+    // One note is enough, however many messages are gone.
+    const gone = tail.lastIndexOf(missing);
+    return [...(compaction ? [summaryMessage(compaction)] : []), ...tail.filter((message, i) => message !== missing || i === gone)];
   }
 
   record(event: BoardEvent) {
@@ -179,7 +186,18 @@ export class Board {
 
   update(member: Member) {
     this.members.set(member.name, member);
+    this.touched.delete(member.name);
     this.save({ type: "member", member: { ...member } });
+  }
+
+  /** Changes what a member has read. Saved with its next real change, because losing it only repeats some posts. */
+  private touch(member: Member) {
+    this.members.set(member.name, member);
+    this.touched.add(member.name);
+  }
+
+  saveTouched() {
+    for (const name of [...this.touched]) this.update(this.members.get(name)!);
   }
 
   get roster() {
@@ -218,7 +236,7 @@ export class Board {
     const { to, warnings } = this.recipients(body);
     const post: Post = { id: this.posts.length + 1, author, body, time: Date.now(), to, stage };
     if (kind) post[kind] = true;
-    if (stage) {
+    if (stage && stage !== member.stage) {
       member.stage = stage;
       this.update(member);
     }
@@ -257,7 +275,7 @@ export class Board {
     if (end > start) {
       member.cursor = Math.max(member.cursor, skipped ? skipped.id - 1 : end);
       member.delivered = member.delivered?.filter((id) => id > member.cursor);
-      this.update(member);
+      this.touch(member);
     }
     this.shown.set(member.name, new Set([...(this.shown.get(member.name) ?? []), ...page.map((post) => post.id)]));
     const lines = page.map(formatPost);
@@ -273,6 +291,6 @@ export class Board {
     const fresh = ids.filter((id) => id > member.cursor);
     if (!fresh.length) return;
     member.delivered = [...(member.delivered ?? []), ...fresh];
-    this.update(member);
+    this.touch(member);
   }
 }

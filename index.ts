@@ -440,7 +440,12 @@ export default function swarmExtension(pi: ExtensionAPI) {
       }
     }
   });
-  pi.on("session_shutdown", (event, ctx) => shutdown(ctx, event.reason === "reload"));
+  pi.on("session_shutdown", (event, ctx) => {
+    swarm?.flush();
+    return shutdown(ctx, event.reason === "reload");
+  });
+  // Afterwards it would end up on the branch the user moves to.
+  pi.on("session_before_tree", () => swarm.flush());
   pi.on("session_tree", async (_e, ctx) => {
     await shutdown(ctx, false);
     ctx.ui.setWidget("pi-swarm", undefined);
@@ -479,6 +484,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
         if (ctx.hasUI && !(await ctx.ui.confirm("Stop swarm?", "Cancel all running workers and keep the board.")))
           return;
         // Preserve the historical stop event so stopped sessions stay closed on replay.
+        swarm.flush();
         swarm.board.record({ type: "finish" });
         swarm.stop();
         clearInterval(tick);

@@ -166,7 +166,7 @@ test("stopping a swarm removes finished copies and names the ones with work", as
   const notes: string[] = [];
   const saved: unknown[] = [];
   const model = { provider: "mock", id: "one" };
-  const create = () => new Swarm({ appendEntry: (_: string, data: unknown) => saved.push(data), getSettings: () => ({}) } as unknown as ExtensionAPI, {
+  const create = () => new Swarm({ appendEntry: (_: string, data: unknown) => saved.push(data), appendUsage() {}, getSettings: () => ({}) } as unknown as ExtensionAPI, {
     model, mode: "print", hasUI: false, cwd: src, scopedModels: [], isProjectTrusted: () => false,
     ui: { notify: (text: string) => notes.push(text) },
     sessionManager: { getBranch: () => saved.map((data) => ({ type: "custom", customType: "pi-swarm-v1", data })) },
