@@ -13,6 +13,8 @@ export type Member = {
   /** Whether the fallbacks share the load instead of following the list. */
   spread?: boolean;
   level: ThinkingLevel;
+  /** The level for each of `models`, when the user set one for some of them. */
+  levels?: Record<string, ThinkingLevel>;
   cwd: string;
   branch?: string;
   readOnly?: boolean;

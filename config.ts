@@ -8,10 +8,16 @@ import { Value } from "typebox/value";
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ThinkingLevel[];
 const modelId = Type.String({ pattern: "^[^/\\s]+/\\S+$" });
 const names = Type.Array(Type.String({ pattern: "\\S" }));
+const thinking = Type.Optional(Type.Union(levels.map((level) => Type.Literal(level))));
+const roleModel = Type.Union([modelId, Type.Object({
+  id: modelId,
+  thinking,
+  weight: Type.Optional(Type.Number({ minimum: 0 })),
+}, { additionalProperties: false })]);
 const roleSchema = Type.Object({
-  model: Type.Optional(Type.Union([modelId, Type.Array(modelId, { minItems: 1 })])),
+  model: Type.Optional(Type.Union([roleModel, Type.Array(roleModel, { minItems: 1 })])),
   spread: Type.Optional(Type.Boolean()),
-  thinking: Type.Optional(Type.Union(levels.map((level) => Type.Literal(level)))),
+  thinking,
   tools: Type.Optional(names),
   skills: Type.Optional(names),
   codemode: Type.Optional(Type.Boolean()),
@@ -24,8 +30,10 @@ const configSchema = Type.Object({
     model: Type.Optional(Type.Union([modelId, Type.Array(modelId)])),
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
+/** Without a level of its own, a model uses the role's. With weights, each worker draws the model it starts on. */
+export type RoleModel = { id: string; thinking?: ThinkingLevel; weight?: number };
 /** Models after the first are fallbacks, used when the one before reaches a limit. With spread, workers start on different ones. */
-export type RoleConfig = { model?: string | string[]; spread?: boolean; thinking?: ThinkingLevel; tools?: string[]; skills?: string[]; codemode?: boolean; max?: number };
+export type RoleConfig = { model?: string | RoleModel | (string | RoleModel)[]; spread?: boolean; thinking?: ThinkingLevel; tools?: string[]; skills?: string[]; codemode?: boolean; max?: number };
 export type RoleModels = Record<string, RoleConfig>;
 type SwarmFile = { maxWorkers?: number; models?: RoleModels; compaction?: { model?: string | string[] } };
 export type SwarmConfig = { models: RoleModels; compactionModels: string[]; maxWorkers: number };
@@ -50,6 +58,9 @@ function readConfig(path: string): SwarmFile {
   }
   return config as SwarmFile;
 }
+
+/** A role's models in order, whichever way they were written. */
+export const roleModels = ({ model }: RoleConfig): RoleModel[] => [model ?? []].flat().map((entry) => typeof entry === "string" ? { id: entry } : entry);
 
 /** `spread` belongs to the model list it was written for, so a role with its own list doesn't inherit it. */
 function override({ spread, ...base }: RoleConfig, role: RoleConfig): RoleConfig {
@@ -111,17 +122,19 @@ export function describeLimits({ models, maxWorkers }: Pick<SwarmConfig, "models
 export function describeRoles(models: RoleModels) {
   const roles = Object.keys(models).filter((role) => !["default", "monitor", "narrator"].includes(role));
   const spread = (role: string) => {
-    const { model, spread } = roleConfig(models, role);
-    return spread && Array.isArray(model) && model.length > 1 ? model : undefined;
+    const config = roleConfig(models, role);
+    const list = roleModels(config);
+    return list.length > 1 && (config.spread || list.some(({ weight }) => weight !== undefined)) ? list.map(({ id }) => id) : undefined;
   };
   const shared = [...roles, "default"].filter(spread);
   const choice = shared.length
-    ? `Swarm spreads workers over several models to share the load: ${shared.map((role) => `${role === "default" ? "any other name" : role}: ${spread(role)!.join(", ")}`).join("; ")}. Omit model so it picks the least used one. Name one of these models only when the task gives a specific reason; the others stay its fallbacks.`
+    ? `Swarm spreads workers over several models to share the load: ${shared.map((role) => `${role === "default" ? "any other name" : role}: ${spread(role)!.join(", ")}`).join("; ")}. Omit model so it picks one. Name one of these models only when the task gives a specific reason; the others stay its fallbacks.`
     : "";
   if (!roles.length) return choice;
   const list = roles.map((role) => {
-    const { model, skills } = models[role];
-    const details = [...(model && !spread(role) ? [[model].flat()[0]] : []), ...(skills?.length ? [`skills: ${skills.join(", ")}`] : [])];
+    const { skills } = models[role];
+    const [first] = roleModels(models[role]);
+    const details = [...(first && !spread(role) ? [first.id] : []), ...(skills?.length ? [`skills: ${skills.join(", ")}`] : [])];
     return `${role}${details.length ? ` (${details.join("; ")})` : ""}`;
   }).join(", ");
   return [`The user configured these worker roles: ${list}. Name a worker with that role, or role-suffix such as ${roles[0]}-api, and omit model so its configuration applies.`, choice].filter(Boolean).join(" ");

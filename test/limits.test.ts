@@ -165,6 +165,34 @@ test("spread skips a model that reached its limit", async (t) => {
   assert.equal(s.member("next").model, "b/two");
 });
 
+test("a draw skips a model that reached its limit", async (t) => {
+  t.mock.method(Math, "random", () => 0);
+  const { s, add } = await fixture(t, {
+    models: { default: { model: [{ id: "a/one", weight: 9 }, { id: "b/two", weight: 1 }] } },
+    reply: ({ model }) => model === "a/one" ? spent : undefined,
+  });
+  await add("dev");
+  await s.waitForWorkers();
+  await add("next");
+  assert.equal(s.member("next").model, "b/two");
+});
+
+test("a fallback gets its own thinking level, and the next one the role's again", async (t) => {
+  const { s, add } = await fixture(t, {
+    models: { default: { model: ["a/one", { id: "b/two", thinking: "max" }, "b/three"], thinking: "high" } },
+    reply: ({ model }) => model === "b/three" || (model === "b/two" && ok) ? undefined : spent,
+  });
+  let ok = true;
+  await add("dev");
+  assert.equal(s.member("dev").level, "high");
+  await s.waitForWorkers();
+  assert.deepEqual([s.member("dev").model, s.member("dev").level], ["b/two", "max"]);
+  ok = false;
+  s.wake(s.member("dev"), { text: "more" });
+  await s.waitForWorkers();
+  assert.deepEqual([s.member("dev").model, s.member("dev").level], ["b/three", "high"]);
+});
+
 test("workers leaving a limited model share the remaining ones", async (t) => {
   for (const [spread, expected] of [[true, "b/three"], [false, "b/two"]] as const) {
     const { s, add } = await fixture(t, {

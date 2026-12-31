@@ -122,6 +122,28 @@ A list normally starts every worker on its first model. Add `spread` to share th
 
 Each new worker starts on the model whose provider has the fewest live workers, skipping models that reached a limit; ties follow the list. This balances workers, not tokens. A worker keeps its model, and the rest of the list are its fallbacks: when its model reaches a limit, it moves to the least used one. The coordinator sees the list and can pick from it when a task needs a certain model. `spread` applies only to the list it is written with: a role or project with its own `model` list doesn’t inherit it.
 
+### Weighted shares and thinking per model
+
+An entry in a list can also be an object with a `weight`, a `thinking` level or both:
+
+```json
+{
+  "models": {
+    "verifier": {
+      "model": [
+        { "id": "provider/model-id", "weight": 70 },
+        { "id": "other/model-id", "weight": 30, "thinking": "max" }
+      ],
+      "thinking": "high"
+    }
+  }
+}
+```
+
+With weights, each new worker draws the model it starts on, here the first one about 70% of the time, and keeps it. Unlike `spread`, this also shares the load when each swarm has only one worker with that role. It balances workers, not tokens, and a few workers can deviate from the shares. Models that reached a limit in this swarm are skipped. An entry without a weight counts as 1, and `"weight": 0` makes a model only a fallback. If you set `spread` too, it applies only to the choice of fallback.
+
+A model’s own `thinking` applies whenever a worker starts on it or switches to it. The other models use the role’s level. Both work the same for a trusted project’s file.
+
 ### Limit the number of workers
 
 `maxWorkers` limits all live workers, and `max` those of one role:

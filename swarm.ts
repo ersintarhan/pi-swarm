@@ -10,7 +10,7 @@ import { Value } from "typebox/value";
 import { Board, formatPost, mentions, observer, stages, type BoardEvent, type Member, type Narration, type Stage } from "./board.ts";
 import { anchorOf, markCheckpoints, REMIND_TOKENS, thin } from "./checkpoint.ts";
 import { contextTokens, cutIndex, summarize } from "./compact.ts";
-import { limitReached, loadConfig, roleConfig, type RoleModels } from "./config.ts";
+import { limitReached, loadConfig, roleConfig, roleModels, type RoleModel, type RoleModels } from "./config.ts";
 import { isThrottled, limitKind, Limits } from "./limits.ts";
 import { workerCodemode } from "./worker-codemode.ts";
 import { buildOverview, overviewDir, overviewWorkers, writeOverview, type Overview } from "./overview.ts";
@@ -450,7 +450,7 @@ export class Swarm {
   }
 
   // Resolves before anything is created, so a bad entry never leaves a half-built team.
-  private configured(roles: RoleModels, name: string, model?: string, load?: string[]): Partial<Pick<Member, "model" | "models" | "spread" | "level" | "tools" | "skills" | "codemode">> {
+  private configured(roles: RoleModels, name: string, model?: string, load?: string[]): Partial<Pick<Member, "model" | "models" | "spread" | "level" | "levels" | "tools" | "skills" | "codemode">> {
     const role = roleConfig(roles, name);
     // "default" equips workers. An observer gets only what its own role lists.
     const { tools, skills } = observer(name) ? roles[name] ?? {} : role;
@@ -460,23 +460,42 @@ export class Swarm {
     };
     const chosen = model && resolve(model);
     let models: string[];
+    const entries = new Map<string, RoleModel>();
     try {
-      models = [...new Set([role.model ?? []].flat().map(resolve))];
+      for (const entry of roleModels(role)) {
+        const id = resolve(entry.id);
+        if (!entries.has(id)) entries.set(id, entry);
+      }
+      models = [...entries.keys()];
     } catch (e) {
       if (!chosen) throw new Error(`swarm.json model for @${name}: ${e instanceof Error ? e.message : e}`);
       models = [];
+      entries.clear();
     }
+    const weighted = [...entries.values()].some(({ weight }) => weight !== undefined);
     if (chosen) models = models.includes(chosen) ? startingAt(models, chosen) : [chosen];
+    else if (weighted && load) models = startingAt(models, this.draw(models, (id) => entries.get(id)!.weight ?? 1));
     else if (role.spread && load && models.length > 1) models = startingAt(models, this.leastUsed(models, load));
+    const base = role.thinking ?? this.ctx.thinkingLevel ?? "off";
+    const own = [...entries.values()].some(({ thinking }) => thinking);
+    const levels = own ? Object.fromEntries(models.map((id) => [id, entries.get(id)?.thinking ?? base])) : undefined;
     return {
       ...(models.length && { model: models[0] }),
       ...(models.length > 1 && { models }),
       ...(models.length > 1 && role.spread && { spread: true }),
-      ...(role.thinking && { level: role.thinking }),
+      ...(levels ? { level: levels[models[0]], levels } : role.thinking && { level: role.thinking }),
       ...(tools && { tools }),
       ...(skills && { skills }),
       ...(role.codemode && !observer(name) && { codemode: true }),
     };
+  }
+
+  /** Picks at random in proportion to the weights. Other swarms draw the same way, so the shares hold across all of them. */
+  private draw(models: string[], weight: (id: string) => number) {
+    const usable = models.filter((id) => !this.limits.isExhausted(id));
+    const candidates = usable.length ? usable : models;
+    let left = Math.random() * candidates.reduce((sum, id) => sum + weight(id), 0);
+    return candidates.find((id) => (left -= weight(id)) < 0) ?? candidates[0];
   }
 
   /** Compares providers first, because workers on one provider share its quota. Ties follow the list. */
@@ -566,6 +585,8 @@ export class Swarm {
       m.model = next.model!;
       m.models = next.models; // A choice outside the role's list has no fallbacks.
       m.spread = next.spread;
+      if (next.levels || m.levels) m.level = next.level ?? this.ctx.thinkingLevel ?? "off";
+      m.levels = next.levels;
       this.agents.delete(name);
       this.board.update(m);
       if (name === "narrator") {
@@ -985,6 +1006,7 @@ export class Swarm {
   private switchModel(m: Member, next: string, reason: string) {
     const text = `Switched from ${m.model} to ${next}: ${reason}.`;
     m.model = next;
+    m.level = m.levels?.[next] ?? m.level;
     const agent = this.createAgent(m);
     agent.state.tools = this.workerTools(m).tools;
     this.agents.set(m.name, agent);

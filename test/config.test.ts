@@ -62,7 +62,8 @@ test("the longest matching role wins and inherits missing fields from default", 
 
 test("missing files are fine; broken ones name the file", async (t) => {
   assert.deepEqual(loadConfig(await fixture(t)), { models: {}, compactionModels: [], maxWorkers: 12 });
-  for (const bad of ["{", { models: { a: { thinking: "huge" } } }, { model: {} }, { maxWorkers: 0 }, { models: { a: { max: 13 } } }, { models: { a: { model: "no-provider" } } }]) {
+  for (const bad of ["{", { models: { a: { thinking: "huge" } } }, { model: {} }, { maxWorkers: 0 }, { models: { a: { max: 13 } } }, { models: { a: { model: "no-provider" } } },
+    { models: { a: { model: [{ id: "m/a", weight: -1 }] } } }, { models: { a: { model: { id: "m/a", thinking: "huge" } } } }, { models: { a: { model: [{ weight: 1 }] } } }]) {
     const ctx = await fixture(t, bad);
     assert.throws(() => loadConfig(ctx), /swarm\.json/);
   }
@@ -143,4 +144,53 @@ test("spread belongs to its model list, across roles and files", async (t) => {
   assert.equal(roleConfig(roles, "docs").spread, true);
   assert.match(describeRoles(roles), /verifier \(m\/c\), docs\..*docs: m\/a, m\/b; any other name: m\/a, m\/b\./);
   assert.match(describeRoles({ default: roles.default }), /^Swarm spreads.*any other name: m\/a, m\/b/);
+});
+
+test("weights decide how often a worker starts on each model; 0 is only a fallback", async (t) => {
+  const { s } = swarm(t, await fixture(t, {
+    models: { verifier: { model: [{ id: "mock/a", weight: 70 }, { id: "mock/b", weight: 30 }, { id: "mock/cheap", weight: 0 }], spread: true } },
+  }));
+  const random = t.mock.method(Math, "random");
+  const start = async (name: string, value: number) => {
+    random.mock.mockImplementation(() => value);
+    await s.manage({ action: "add", name, brief: "check" });
+    return s.member(name).model;
+  };
+  // Nobody else is live at first, and the draw doesn't depend on who is.
+  assert.equal(await start("verifier-1", 0.71), "mock/b");
+  assert.equal(await start("verifier-2", 0.69), "mock/a");
+  assert.equal(await start("verifier-3", 0.999), "mock/b");
+  assert.equal(await start("verifier-4", 0), "mock/a");
+  assert.deepEqual(s.member("verifier-1").models, ["mock/b", "mock/cheap", "mock/a"]);
+  await s.manage({ action: "add", name: "verifier-5", brief: "check", model: "mock/cheap" });
+  assert.equal(s.member("verifier-5").model, "mock/cheap");
+});
+
+test("a model's own thinking level wins over the role's, also after a manual change", async (t) => {
+  const { s, picked } = swarm(t, await fixture(t, {
+    models: {
+      hard: { model: ["mock/a", { id: "mock/b", thinking: "max" }], thinking: "medium" },
+      docs: { model: { id: "mock/b", thinking: "low" } },
+    },
+  }));
+  await s.manage({ action: "add", name: "hard", brief: "write" });
+  await s.manage({ action: "add", name: "hard-2", brief: "write", model: "mock/b" });
+  await s.manage({ action: "add", name: "docs", brief: "write" });
+  assert.deepEqual([picked("hard"), picked("hard-2"), picked("docs")], [["mock/a", "medium"], ["mock/b", "max"], ["mock/b", "low"]]);
+  await s.waitForWorkers();
+  await s.manage({ action: "model", name: "hard", model: "mock/b" });
+  assert.deepEqual(picked("hard"), ["mock/b", "max"]);
+  await s.manage({ action: "model", name: "hard-2", model: "mock/a" });
+  assert.deepEqual(picked("hard-2"), ["mock/a", "medium"]);
+  // Outside the list the role's level applies, then the coordinator's.
+  await s.waitForWorkers();
+  await s.manage({ action: "model", name: "hard", model: "mock/cheap" });
+  await s.manage({ action: "model", name: "docs", model: "mock/cheap" });
+  assert.deepEqual([picked("hard"), picked("docs")], [["mock/cheap", "medium"], ["mock/cheap", "high"]]);
+});
+
+test("the coordinator sees weighted lists like spread ones", () => {
+  const verifier = { model: [{ id: "m/a", weight: 2 }, "m/b"] };
+  assert.match(describeRoles({ verifier }), /verifier\. .*verifier: m\/a, m\/b\./);
+  assert.match(describeRoles({ verifier: { model: [{ id: "m/a", thinking: "max" }, "m/b"] } }), /verifier \(m\/a\)/);
 });
