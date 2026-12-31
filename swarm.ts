@@ -171,7 +171,7 @@ function checkpointTool(get: () => Swarm, member: string): AgentTool<any> {
         get().checkpointed(member);
         return reply(savedNote(name), { name, summary: summary.trim() });
       }
-      const anchors = (get().board.history.get(member) ?? []).flatMap((message) => anchorOf(message) ?? []);
+      const anchors = get().conversation(member).flatMap((message) => anchorOf(message) ?? []);
       if (!name) return reply(anchors.map((anchor) => `- ${anchor.name}`).join("\n") || "No checkpoints yet.");
       const found = anchors.findLast((anchor) => anchor.name === name);
       if (!found) throw new Error(`No checkpoint "${name}". To save one, include a summary.`);
@@ -293,6 +293,8 @@ export class Swarm {
   private journalFailed = false;
   /** Written after the last recorded segment when Pi ended. Recorded once the worker goes on. */
   private tails = new Map<string, Segment>();
+  /** Where each conversation is stored, from its first message on. Undefined when part of it is only in the session. */
+  private stored = new Map<string, Segment[] | undefined>();
   private usage = new Map<string, { count: number; record: UsageRecord }>();
   visibleReply = false;
   private reminded = false;
@@ -344,11 +346,44 @@ export class Swarm {
         this.ctx.ui.notify(`Swarm keeps worker conversations in the session, because their files can't be written: ${e}`, "warning");
       }
     }
+    this.stored.set(name, undefined);
     this.pi.appendEntry("pi-swarm-v1", event);
   }
 
   private saveSegment(name: string, segment?: Segment) {
-    if (segment) this.pi.appendEntry("pi-swarm-v1", { type: "log", name, segment } satisfies BoardEvent);
+    if (!segment) return;
+    this.pi.appendEntry("pi-swarm-v1", { type: "log", name, segment } satisfies BoardEvent);
+    this.store(name, segment);
+  }
+
+  private store(name: string, segment: Segment) {
+    if (!this.stored.has(name)) this.stored.set(name, []);
+    this.stored.get(name)?.push(segment);
+  }
+
+  /** Drops messages the member's model no longer sees from memory, if they can be read from its files. */
+  private release(name: string) {
+    const stored = this.stored.get(name)?.reduce((sum, segment) => sum + segment.count, 0) ?? 0;
+    const until = this.board.members.get(name)?.state === "killed" ? stored : this.board.compactions.get(name)?.from ?? 0;
+    if (until <= stored) this.board.release(name, until);
+  }
+
+  /** The first messages of a conversation, which are no longer in memory. */
+  earlier(name: string) {
+    let left = this.board.released.get(name) ?? 0;
+    const messages: AgentMessage[] = [];
+    for (const segment of this.stored.get(name) ?? []) {
+      if (left <= 0) break;
+      const part = readSegment(segment, this.ctx.sessionManager.getSessionFile?.()) ?? [missing];
+      for (const message of part.slice(0, left)) messages.push(message);
+      left -= segment.count;
+    }
+    return messages;
+  }
+
+  /** The whole conversation, read from its files where needed. */
+  conversation(name: string) {
+    return [...this.earlier(name), ...(this.board.history.get(name) ?? [])];
   }
 
   private flushHistory(name: string) {
@@ -490,18 +525,35 @@ export class Swarm {
     const events = this.ctx.sessionManager.getBranch().flatMap((entry) =>
       entry.type === "custom" && entry.customType === "pi-swarm-v1" ? [entry.data as BoardEvent] : []);
     // A new swarm replaces the one before it, so don't read its files.
-    for (const event of events.slice(Math.max(0, events.findLastIndex((event) => event.type === "start")))) {
+    const current = events.slice(Math.max(0, events.findLastIndex((event) => event.type === "start")));
+    // Messages before a compaction, and those of killed workers, are read only when someone looks at them.
+    const needed = new Map<string, number>();
+    for (const event of current) {
+      if (event.type === "compact") needed.set(event.name, event.compaction.from);
+      if (event.type === "member" && event.member.state === "killed") needed.set(event.member.name, Infinity);
+    }
+    for (const event of current) {
       if (event.type === "resume" && this.board.completed && this.board.posts.length > this.board.taskAfter && this.board.posts.at(-1)?.final)
         legacy = "resume";
       else if (legacy && event.type === "member" && event.member.name === "coordinator") legacy = "chat";
       else legacy = undefined;
       if (event.type === "log") {
+        last.set(event.name, event.segment);
+        this.store(event.name, event.segment);
+        const end = this.board.count(event.name) + event.segment.count;
+        if (!this.board.history.get(event.name)?.length && this.stored.get(event.name) && end <= (needed.get(event.name) ?? 0)) {
+          this.board.release(event.name, end);
+          continue;
+        }
         const messages = readSegment(event.segment, file);
         lost ||= !messages;
-        last.set(event.name, event.segment);
         this.board.apply({ type: "history", name: event.name, messages: messages ?? Array(event.segment.count).fill(missing) });
-      } else this.board.apply(event);
+      } else {
+        if (event.type === "history") this.stored.set(event.name, undefined);
+        this.board.apply(event);
+      }
     }
+    for (const name of last.keys()) this.release(name);
     if (lost) this.ctx.ui.notify("Swarm: some worker conversations are missing. Their files in the swarm folder beside the session are gone or were not copied with it.", "warning");
     this.recoverTails(last, file);
     if (legacy === "chat") this.board.apply({ type: "complete" });
@@ -721,6 +773,8 @@ export class Swarm {
       agent?.abort();
       await agent?.waitForIdle();
       this.agents.delete(name);
+      this.flushWorker(name);
+      this.release(name);
       const note = await removeCopy(m.cwd).then((result) => result?.note, (e) => String(e));
       return `Killed @${name}. ${note ?? (m.cwd === this.ctx.cwd ? "" : `Preserved ${m.cwd}`)}`;
     }
@@ -1012,7 +1066,7 @@ export class Swarm {
 
   /** A reminder for a tool result, once the context has grown a lot since the last checkpoint. */
   private checkpointReminder(name: string) {
-    const tokens = contextTokens(this.board.history.get(name) ?? [], this.board.compactions.get(name));
+    const tokens = contextTokens(this.board.history.get(name) ?? [], this.board.compaction(name));
     const base = this.checkpointBase.get(name);
     if (base !== undefined && tokens - base < REMIND_TOKENS) return;
     this.checkpointBase.set(name, tokens);
@@ -1081,7 +1135,7 @@ export class Swarm {
       const cutOff = this.cutOff(agent, failed);
       if (failed?.role !== "assistant" || (failed.stopReason !== "error" && !cutOff)) return agent;
       // A turn can run for many requests. Count only failures without a success in between.
-      const length = this.board.history.get(m.name)?.length ?? 0;
+      const length = this.board.count(m.name);
       if (length > progress) {
         attempts = 0;
         compacted = false;
@@ -1228,7 +1282,8 @@ export class Swarm {
     // Let Pi resolve its own settings, including limits set per model.
     const settings = this.settings().getCompactionSettings(model);
     const history = board.history.get(m.name) ?? [];
-    const previous = board.compactions.get(m.name);
+    const previous = board.compaction(m.name);
+    const released = board.released.get(m.name) ?? 0;
     const before = contextTokens(history, previous);
     const full = overflow || shouldCompact(before, model.contextWindow, settings);
     const crowded = before > CROWDED_TOKENS && history.slice(history.findLastIndex((message) => message.role === "assistant") + 1).some(anchorOf);
@@ -1250,13 +1305,14 @@ export class Swarm {
         (model, context, opts) => this.ctx.modelRegistry.streamSimple(model, context, opts), signal, this.settings().getRetrySettings());
       signal?.throwIfAborted();
       if (!this.active || board.members.get(m.name)?.state === "killed") return false;
-      const compaction = { summary: result.summary, from: cut, at: history.length, time: Date.now() };
+      const compaction = { summary: result.summary, from: released + cut, at: released + history.length, time: Date.now() };
       board.record({ type: "compact", name: m.name, compaction });
+      this.release(m.name);
       this.checkpointed(m.name);
       for (const { model, usage } of result.usages)
         this.pi.appendUsage({ kind: "swarm", note: `${m.name} compaction`, provider: model.provider, model: model.id, usage });
       const size = (tokens: number) => `${Math.round(tokens / 1000)}K`;
-      this.ctx.ui.notify(`@${m.name} compacted: ${size(before)} → ~${size(contextTokens(history, compaction))} tokens`, "info");
+      this.ctx.ui.notify(`@${m.name} compacted: ${size(before)} → ~${size(contextTokens(board.history.get(m.name) ?? [], board.compaction(m.name)))} tokens`, "info");
       return true;
     } catch (e) {
       signal?.throwIfAborted();

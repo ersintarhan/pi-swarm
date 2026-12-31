@@ -162,7 +162,8 @@ test("without the files a worker goes on and learns that something is missing", 
   await rm(join(root, "sessions", "swarm"), { recursive: true });
   const again = swarm(t, reopen(manager));
   again.s.restore();
-  assert.equal(again.s.board.history.get("dev")!.length, 12);
+  assert.equal(again.s.board.count("dev"), 12);
+  assert.deepEqual(again.s.earlier("dev"), [missing, missing]); // One for each stored part.
   assert.equal(again.s.board.context("dev").filter((message) => message === missing).length, 1);
   assert.match(again.notes.join(), /conversations are missing/);
   again.s.wake(again.s.member("dev"), { text: "more" });
@@ -182,4 +183,64 @@ test("a folder that can't be used keeps conversations in the session", async (t)
   const again = swarm(t, reopen(manager));
   again.s.restore();
   assert.deepEqual(plain(again.s.board.history.get("dev")), plain(s.board.history.get("dev")));
+});
+
+test("compacted messages leave memory but stay readable, also after a restart", async (t) => {
+  const { manager, s } = await worked(t, 5);
+  const whole = [...s.board.history.get("dev")!];
+  assert.equal(whole.length, 12);
+  const compact = (swarm: Swarm, summary: string, from: number) => {
+    swarm.board.record({ type: "compact", name: "dev", compaction: { summary, from, at: swarm.board.count("dev"), time: 1 } });
+    swarm["release"]("dev");
+  };
+  compact(s, "FIRST", 5);
+  assert.equal(s.board.history.get("dev")!.length, 7);
+  assert.deepEqual(plain(s.conversation("dev")), plain(whole));
+  assert.deepEqual(plain(s.board.context("dev").slice(1)), plain(whole.slice(5)));
+
+  const second = swarm(t, reopen(manager));
+  second.s.restore();
+  assert.equal(second.s.board.history.get("dev")!.length, 7);
+  assert.deepEqual(plain(second.s.board.context("dev")), plain(s.board.context("dev")));
+  second.s.wake(second.s.member("dev"), { text: "more" });
+  await second.s.waitForWorkers();
+  assert.match(second.requests[0], /FIRST/);
+  compact(second.s, "SECOND", 12);
+  assert.equal(second.s.board.count("dev"), 14);
+  assert.match(JSON.stringify(second.s.board.context("dev")), /SECOND.*more/);
+
+  const third = swarm(t, reopen(manager));
+  third.s.restore();
+  assert.equal(third.s.board.history.get("dev")!.length, 2);
+  assert.deepEqual(plain(third.s.conversation("dev")), plain(second.s.conversation("dev")));
+  assert.deepEqual(plain(third.s.conversation("dev").slice(0, 12)), plain(whole));
+
+  await third.s.manage({ action: "kill", name: "dev" });
+  assert.equal(third.s.board.history.get("dev")!.length, 0);
+  assert.equal(third.s.conversation("dev").length, 14);
+  const fourth = swarm(t, reopen(manager));
+  fourth.s.restore();
+  assert.equal(fourth.s.board.history.get("dev")?.length ?? 0, 0);
+  assert.equal(fourth.s.conversation("dev").length, 14);
+});
+
+test("a conversation that is partly in the session stays in memory", async (t) => {
+  const { manager } = await folder(t);
+  const add = (event: BoardEvent) => manager.appendCustomEntry("pi-swarm-v1", event);
+  const first = swarm(t, manager);
+  first.s.start("goal");
+  add({ type: "member", member: { ...first.s.member("coordinator"), name: "dev", brief: "work" } });
+  add({ type: "history", name: "dev", messages: [note("OLD-1"), note("OLD-2")] }); // From an older version.
+  const { s, requests } = swarm(t, reopen(manager));
+  s.restore();
+  s.wake(s.member("dev"), { text: "more" });
+  await s.waitForWorkers();
+  assert.match(requests[0], /OLD-1.*OLD-2.*more/);
+  s.board.record({ type: "compact", name: "dev", compaction: { summary: "SUMMARY", from: 2, at: 4, time: 1 } });
+  s["release"]("dev");
+  assert.equal(s.board.history.get("dev")!.length, 4);
+  assert.doesNotMatch(JSON.stringify(s.board.context("dev")), /OLD/);
+  const again = swarm(t, SessionManager.open(s.ctx.sessionManager.getSessionFile()!));
+  again.s.restore();
+  assert.deepEqual(plain(again.s.conversation("dev")), plain(s.conversation("dev")));
 });

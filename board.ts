@@ -93,7 +93,9 @@ export class Board {
   dispatch: "pending" | "warned" | "assigned" = "pending";
   members = new Map<string, Member>();
   posts: Post[] = [];
+  /** Conversations in memory. The first `released` messages of a member are only in its files. */
   history = new Map<string, AgentMessage[]>();
+  released = new Map<string, number>();
   compactions = new Map<string, Compaction>();
   private touched = new Set<string>();
   save: (event: BoardEvent) => void = () => {};
@@ -118,6 +120,7 @@ export class Board {
         this.members.clear();
         this.posts = [];
         this.history.clear();
+        this.released.clear();
         this.compactions.clear();
         break;
       case "title":
@@ -169,10 +172,30 @@ export class Board {
     }
   }
 
-  /** What the member's model sees. `history` keeps the whole conversation for the detail view. */
+  /** Messages of a member so far, also those no longer in memory. */
+  count(name: string) {
+    return (this.released.get(name) ?? 0) + (this.history.get(name)?.length ?? 0);
+  }
+
+  /** Forgets the first messages, up to an index into the whole conversation. */
+  release(name: string, until: number) {
+    const from = this.released.get(name) ?? 0;
+    if (until <= from) return;
+    this.history.set(name, (this.history.get(name) ?? []).slice(until - from));
+    this.released.set(name, until);
+  }
+
+  /** The member's compaction, with indexes into the messages in memory. */
+  compaction(name: string): Compaction | undefined {
+    const compaction = this.compactions.get(name);
+    const released = this.released.get(name) ?? 0;
+    return compaction && { ...compaction, from: Math.max(0, compaction.from - released), at: Math.max(0, compaction.at - released) };
+  }
+
+  /** What the member's model sees. */
   context(name: string): AgentMessage[] {
     const log = this.history.get(name) ?? [];
-    const compaction = this.compactions.get(name);
+    const compaction = this.compaction(name);
     const tail = log.slice(compaction?.from ?? 0);
     // One note is enough, however many messages are gone.
     const gone = tail.lastIndexOf(missing);

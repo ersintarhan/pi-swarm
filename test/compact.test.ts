@@ -19,6 +19,8 @@ async function fixture(t: TestContext, options: {
   compaction?: unknown;
   saved?: BoardEvent[];
   window?: number;
+  /** Keeps conversations in files, as for a saved session. */
+  file?: boolean;
 }) {
   const root = await mkdtemp(join(tmpdir(), "pi-swarm-compact-"));
   const agentDir = process.env.PI_CODING_AGENT_DIR;
@@ -39,7 +41,11 @@ async function fixture(t: TestContext, options: {
   const ctx = {
     model: models[0], mode: "print", hasUI: false, cwd: root, scopedModels: [], isProjectTrusted: () => false,
     ui: { notify: (text: string) => notes.push(text) },
-    sessionManager: { getBranch: () => saved.map((data) => ({ type: "custom", customType: "pi-swarm-v1", data })) },
+    sessionManager: {
+      getBranch: () => saved.map((data) => ({ type: "custom", customType: "pi-swarm-v1", data })),
+      getEntries: () => saved.map((data) => ({ type: "custom", customType: "pi-swarm-v1", data })),
+      getSessionId: () => "session", getSessionFile: () => options.file ? join(root, "session.jsonl") : undefined,
+    },
     modelRegistry: {
       getAvailable: () => models,
       find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
@@ -105,9 +111,9 @@ function assertPaired({ context }: Request) {
   }
 }
 
-test("a long turn compacts between tool calls, repeatedly, and keeps the full history", async (t) => {
+for (const file of [false, true]) test(`a long turn compacts between tool calls, repeatedly, and keeps the full history${file ? " in files" : ""}`, async (t) => {
   const { s, add, turns, summaries, usage, notes } = await fixture(t, {
-    replies: [{ read: "a" }, { read: "b", tokens: 90_000 }, { read: "c" }, { read: "d", tokens: 90_000 }, { text: "Finished" }],
+    file, replies: [{ read: "a" }, { read: "b", tokens: 90_000 }, { read: "c" }, { read: "d", tokens: 90_000 }, { text: "Finished" }],
   });
   await add();
   assert.equal(summaries.length, 2);
@@ -122,7 +128,9 @@ test("a long turn compacts between tool calls, repeatedly, and keeps the full hi
   // The system prompt and tools survive.
   assert.match(turns[4].text, /independent swarm worker/);
   assert.match(turns[4].text, /swarm_wait/);
-  assert.match(JSON.stringify(s.board.history.get("dev")), /RESULT a/);
+  assert.match(JSON.stringify(s.conversation("dev")), /RESULT a.*RESULT b.*RESULT c.*RESULT d.*Finished/);
+  assert.equal(s.conversation("dev").length, 10);
+  assert.equal(/RESULT b/.test(JSON.stringify(s.board.history.get("dev"))), !file);
   assert.equal(usage.filter((note) => note === "dev compaction").length, 2);
   assert.ok(notes.some((note) => /@dev compacted: 9\dK → ~\dK/.test(note)));
   assert.equal(s.member("dev").state, "waiting");

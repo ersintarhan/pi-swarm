@@ -82,6 +82,8 @@ export class AgentDetail {
   private lines: { text: string; step?: number }[] = [];
   private expanded = new Set<number>();
   private expandable: number[] = [];
+  /** Messages no longer in memory, kept while the view is open. */
+  private earlier?: { count: number; messages: AgentMessage[] };
   private reanchor?: { step?: number; offset: number };
   private swarm: Swarm;
   private theme: Theme;
@@ -139,6 +141,12 @@ export class AgentDetail {
     else return;
     this.line = Math.max(0, Math.min(this.line, this.lines.length - 1));
     this.refresh();
+  }
+
+  private released() {
+    const count = this.swarm.board.released.get(this.name) ?? 0;
+    if (count !== (this.earlier?.count ?? 0)) this.earlier = { count, messages: this.swarm.earlier(this.name) };
+    return this.earlier?.messages ?? [];
   }
 
   private header(height: number, count: string, member: Member | undefined, id: string | undefined) {
@@ -221,7 +229,7 @@ export class AgentDetail {
     const tools = main ? swarm.pi.getActiveTools() : agent?.state.tools.map((tool) => tool.name);
     const history = main
       ? manager.getBranch().flatMap((entry) => entry.type === "message" ? [entry.message] : [])
-      : (swarm.board.history.get(name) ?? []);
+      : [...this.released(), ...(swarm.board.history.get(name) ?? [])];
     const streaming = agent?.state.streamingMessage;
     const steps = trajectory(streaming && streaming !== history.at(-1) ? [...history, streaming] : history);
     this.expandable = steps.flatMap((step, i) => step.expanded ? [i] : []);
