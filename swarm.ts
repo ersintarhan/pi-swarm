@@ -277,6 +277,8 @@ export class Swarm {
   private exportTimer?: ReturnType<typeof setTimeout>;
   private exportPending = false;
   overviewDir?: string;
+  /** When each working member began what it is doing now. */
+  since = new Map<string, number>();
   reports: string[] = [];
 
   async waitForWorkers() {
@@ -997,13 +999,18 @@ export class Swarm {
     return success;
   }
 
+  private doing(m: Member, activity: string) {
+    m.activity = activity;
+    this.since.set(m.name, Date.now());
+  }
+
   private async run(m: Member) {
     const queue = this.inbox.get(m.name)!;
     if (m.name !== "narrator") this.resume();
     m.state = "working";
     m.started = Date.now();
     m.error = undefined;
-    m.activity = "Thinking";
+    this.doing(m, "Thinking");
     this.board.update(m);
     if (!observer(m.name) && !queue[0].private) this.refreshOverview();
     let privateMessage = !!queue[0].private;
@@ -1213,14 +1220,14 @@ export class Swarm {
 
   private async waitForProvider(m: Member, provider: string, signal?: AbortSignal) {
     await this.limits.wait(provider, this.retryAt.get(m.name) ?? 0, signal, (ms) => {
-      m.activity = `Provider busy, retrying in ${Math.ceil(ms / 1000)}s`;
+      this.doing(m, `Provider busy, retrying in ${Math.ceil(ms / 1000)}s`);
       this.changed();
     });
     this.retryAt.delete(m.name);
     // Another worker found out first. Fail here instead of sending a request that can't succeed.
     if (this.limits.isExhausted(m.model) && this.fallback(m, new Set())) throw new Error("Model usage limit reached");
     if (m.activity.startsWith("Provider busy")) {
-      m.activity = "Thinking";
+      this.doing(m, "Thinking");
       this.changed();
     }
   }
@@ -1313,7 +1320,7 @@ export class Swarm {
     const from = previous?.from ?? 0;
     const cut = cutIndex(history, from, settings.keepRecentTokens);
     if (cut === undefined) return false;
-    m.activity = "Compacting";
+    this.doing(m, "Compacting");
     this.changed();
     try {
       const configured = loadConfig(this.ctx).compactionModels.map((id) => {
@@ -1344,7 +1351,7 @@ export class Swarm {
       this.ctx.ui.notify(`@${m.name} compaction failed: ${e instanceof Error ? e.message : e}`, "warning");
       return false;
     } finally {
-      m.activity = "Thinking";
+      this.doing(m, "Thinking");
       this.changed();
     }
   }
@@ -1414,13 +1421,16 @@ In longer work, call checkpoint when a stage is finished and its raw output is n
         return reason ? { block: true, reason } : undefined;
       },
     });
+    let running = 0;
     agent.subscribe((event) => {
+      if (event.type === "agent_start") running = 0; // An aborted run may have left calls without an end.
       if (!this.active || this.board.members.get(m.name)?.state === "killed") return;
       if (event.type === "tool_execution_start") {
-        m.activity = event.toolName;
+        // Of calls that run together, the first one tells how long the member has been waiting.
+        if (!running++) this.doing(m, event.toolName);
         if (event.toolName !== "swarm_wait" && this.doneReports.delete(m.name)) this.workVersion++;
       }
-      if (event.type === "tool_execution_end") m.activity = "Thinking";
+      if (event.type === "tool_execution_end" && !--running) this.doing(m, "Thinking");
       // Not after a last reply or a wait: those end the turn, and the queue starts the next one.
       if (event.type === "turn_end" && event.toolResults.length && !event.toolResults.some(parked))
         this.deliver(m, agent);

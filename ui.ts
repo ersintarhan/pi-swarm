@@ -72,7 +72,7 @@ export function tray(s: Swarm, theme: Theme, width: number, selected: number, di
       dot(i + start + 1) +
         `Agent(worker: Swarm Worker (${m.name}))  ` +
         muted(flat(m.activity)) +
-        muted(` · ${Math.floor((Date.now() - m.started) / 1000)}s`),
+        muted(` · ${Math.floor((Date.now() - (s.since?.get(m.name) ?? m.started)) / 1000)}s`),
     );
   }
   if (workers.length > 2) rows.push(muted(`  ${start ? "↕" : "↓"} ${workers.length - 2} more`));

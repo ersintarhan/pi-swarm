@@ -282,3 +282,19 @@ test("a member's feed grows with the board and starts over with a new swarm", as
   assert.deepEqual(bodies(), []);
   assert.equal(board.posted.size, 0);
 });
+
+test("a member's activity goes back to thinking after its tool, with a new start time", async (t) => {
+  const { manager } = await folder(t);
+  const { s } = swarm(t, manager, 3);
+  const seen: string[] = [];
+  s.changed = () => {
+    const activity = s.board.members.get("dev")?.activity;
+    if (!activity || activity === seen.at(-1)) return;
+    seen.push(activity);
+    assert.ok(Date.now() - s.since.get("dev")! < 1000);
+  };
+  s.start("goal");
+  await s.manage({ action: "add", name: "dev", brief: "work" });
+  await s.waitForWorkers();
+  assert.deepEqual(seen, ["Thinking", "read_board", "Thinking", "read_board", "Thinking", "read_board", "Thinking"]);
+});

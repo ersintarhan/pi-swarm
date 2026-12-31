@@ -199,3 +199,20 @@ test("long texts are shortened in a collapsed step and complete in an open one",
   view.handleInput(end);
   assert.match(render(), /FINISH/);
 });
+
+test("the header tells what a working member does and since when", () => {
+  const swarm = fixture();
+  const colors: string[] = [];
+  const colored = { ...theme, fg: (color: string, text: string) => { colors.push(`${color}:${text}`); return text; } } as unknown as Theme;
+  const view = new AgentDetail(swarm, colored, "audit", () => {}, () => {}, () => {});
+  const member = swarm.board.members.get("audit")!;
+  swarm.since.set("audit", Date.now() - 45_000);
+  assert.match(view.render(100, 28)[1], /○ waiting · 4s/);
+  Object.assign(member, { state: "working", activity: "Thinking" });
+  assert.match(view.render(100, 28)[1], /● running · Thinking 45s · /);
+  assert.ok(!colors.some((entry) => entry.startsWith("warning:Thinking")));
+  member.activity = "bash";
+  swarm.since.set("audit", Date.now() - 31 * 60_000);
+  assert.match(view.render(100, 28)[1], /● running · bash 31m0s · /);
+  assert.ok(colors.includes("warning:bash 31m0s"));
+});

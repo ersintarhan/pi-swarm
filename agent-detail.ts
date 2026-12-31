@@ -176,7 +176,7 @@ export class AgentDetail {
   }
 
   private header(height: number, count: string, member: Member | undefined, id: string | undefined) {
-    const { name, theme: t } = this;
+    const { swarm, name, theme: t } = this;
     const heading = t.fg("mdLink", t.bold(`main › ${safe(name)}`));
     if (height < 5) return [heading];
     const state = member?.state;
@@ -184,8 +184,13 @@ export class AgentDetail {
     const dot = state === "working" ? t.fg("warning", "●") : state === "paused" || state === "killed"
       ? t.fg("error", "×") : t.fg("muted", "○");
     const status = state === "working" ? "running" : state ?? "unknown";
+    const since = state === "working" ? swarm.since.get(name) : undefined;
+    const activity = member?.activity && since !== undefined ? `${flat(safe(member.activity))} ${elapsed(since, Date.now()) ?? ""}`.trim() : "";
+    // A model rarely thinks this long, and a command that does is often stuck.
+    const long = since !== undefined && Date.now() - since > 5 * 60_000;
+    const now = activity && ` · ${long ? t.fg("warning", activity) : activity}`;
     const model = member?.model ? t.fg("muted", ` · ${flat(safe(member.model))}`) : "";
-    const meta = `${dot} ${status} · ${duration ? `${duration} · ` : ""}${count}${model}`;
+    const meta = `${dot} ${status}${now} · ${duration ? `${duration} · ` : ""}${count}${model}`;
     return [heading, meta, ...(id && height >= 8 ? [t.fg("muted", `ID: ${safe(id)}`)] : [])];
   }
 
