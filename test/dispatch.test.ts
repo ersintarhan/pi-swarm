@@ -36,10 +36,11 @@ async function fixture(t: TestContext, only: boolean, tui: boolean) {
   });
   t.after(() => session.dispose());
   const warnings: string[] = [];
+  const widgets: unknown[] = [];
   const notify = (message: string) => { warnings.push(message); };
   if (!tui) t.mock.method(console, "error", notify);
   const uiContext = {
-    notify, setWidget() {}, onTerminalInput() {}, addAutocompleteProvider() {}, confirm: async () => true,
+    notify, setWidget: (_: string, widget: unknown) => widgets.push(widget), onTerminalInput() {}, addAutocompleteProvider() {}, confirm: async () => true,
   } as unknown as ExtensionUIContext;
   await session.bindExtensions(tui ? { mode: "tui", uiContext } : { mode: "print" });
   const call = (name: string, args: Record<string, string>) => fauxAssistantMessage(
@@ -52,7 +53,7 @@ async function fixture(t: TestContext, only: boolean, tui: boolean) {
     if (text !== "/swarm stop") await done;
     await session.waitForIdle();
   };
-  return { cwd, faux, turn, call, session, warnings };
+  return { cwd, faux, turn, call, session, warnings, widgets };
 }
 
 for (const only of [false, true]) {
@@ -113,4 +114,31 @@ test("a worker from the previous task retains workspace access while a new /swar
   await attempted;
   const files = await readdir(cwd);
   assert.ok(files.includes("proof"));
+});
+
+test("a busy worker asks for few frames", async (t) => {
+  const { faux, turn, call, widgets } = await fixture(t, false, true);
+  let frames = 0;
+  let calls = 0;
+  let finished!: () => void;
+  const done = new Promise<void>((resolve) => (finished = resolve));
+  const coordinator = [call("swarm", { action: "add", name: "dev", brief: "work" }), fauxAssistantMessage("Assigned.")];
+  faux.setResponses(Array.from({ length: 50 }, () => ({ messages }) => {
+    if (!getCurrentTools(messages).some((tool) => tool.name === "swarm_wait")) return coordinator.shift() ?? fauxAssistantMessage("OK");
+    if (calls === 0) {
+      const widget = widgets.findLast((item) => typeof item === "function") as (tui: unknown, theme: unknown) => void;
+      widget({ requestRender: () => frames++ }, {});
+    }
+    if (calls++ < 40) return fauxAssistantMessage(fauxToolCall("read_board", {}), { stopReason: "toolUse" });
+    finished();
+    return fauxAssistantMessage("Done");
+  }));
+  const start = Date.now();
+  await turn("/swarm task");
+  await done;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  // 40 tool calls are 160 events. The tray adds a frame each second.
+  assert.ok(calls > 40);
+  assert.ok(frames > 0 && frames <= (Date.now() - start) / 200 + (Date.now() - start) / 1000 + 1, `${frames} frames`);
+  await turn("/swarm stop");
 });

@@ -97,6 +97,9 @@ export class Board {
   history = new Map<string, AgentMessage[]>();
   released = new Map<string, number>();
   compactions = new Map<string, Compaction>();
+  /** When each member last posted. */
+  posted = new Map<string, number>();
+  private feeds = new Map<string, { seen: number; posts: Post[] }>();
   private touched = new Set<string>();
   save: (event: BoardEvent) => void = () => {};
 
@@ -122,6 +125,8 @@ export class Board {
         this.history.clear();
         this.released.clear();
         this.compactions.clear();
+        this.posted.clear();
+        this.feeds.clear();
         break;
       case "title":
         this.title = event.title;
@@ -142,6 +147,7 @@ export class Board {
         break;
       case "post":
         this.posts.push(event.post);
+        this.posted.set(event.post.author, event.post.time);
         // Both new briefs and reuse are coordinator posts to resolved, live recipients.
         if (!event.post.final && event.post.author === "coordinator" && event.post.to.some((name) => !observer(name) && name !== "coordinator"))
           this.dispatch = "assigned";
@@ -268,7 +274,13 @@ export class Board {
   }
 
   feed(name?: string) {
-    return name ? this.posts.filter((p) => p.author === name || p.to.includes(name)) : this.posts;
+    if (!name) return this.posts;
+    // Asked for on every frame of a filtered board, so only new posts are looked at.
+    const feed = this.feeds.get(name) ?? { seen: 0, posts: [] };
+    for (const post of this.posts.slice(feed.seen)) if (post.author === name || post.to.includes(name)) feed.posts.push(post);
+    feed.seen = this.posts.length;
+    this.feeds.set(name, feed);
+    return feed.posts;
   }
 
   /** Unread posts leave out what the member already has; an explicit range or the tail shows everything. */

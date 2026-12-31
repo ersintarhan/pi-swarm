@@ -270,17 +270,30 @@ export function readFrame(path: string, root: string) {
   });
 }
 
+/** Posts don't change, so each is searched once. */
+const shots = new WeakMap<Post, { path: string; caption: string }[]>();
+
+function shotsIn(post: Post) {
+  let found = shots.get(post);
+  if (!found) {
+    found = post.body.split(/\r?\n/).reverse().flatMap((line) => {
+      const match = /^\s*Screenshot:\s*([^|]+)\|\s*(.+)$/.exec(line);
+      const caption = match && clip(match[2], 80);
+      return caption ? [{ path: match[1].trim(), caption }] : [];
+    });
+    shots.set(post, found);
+  }
+  return found;
+}
+
 function screenshots(board: Board, roots: readonly string[]) {
   const frames = new Map<string, Frame>();
   for (let i = board.posts.length - 1; i >= 0 && frames.size < 24; i--) {
     const post = board.posts[i];
     if (post.id <= board.taskAfter) break;
     if (!board.members.has(post.author) || ["coordinator", "monitor", "narrator"].includes(post.author)) continue;
-    for (const line of post.body.split(/\r?\n/).reverse()) {
-      const match = /^\s*Screenshot:\s*([^|]+)\|\s*(.+)$/.exec(line);
-      if (!match) continue;
-      const caption = clip(match[2], 80);
-      const path = caption && withImage(match[1].trim(), roots, (real) => real);
+    for (const { path: claimed, caption } of shotsIn(post)) {
+      const path = withImage(claimed, roots, (real) => real);
       if (path && !frames.has(path)) frames.set(path, { path, seq: post.id, caption });
       if (frames.size === 24) break;
     }

@@ -69,7 +69,13 @@ test("codemode-only: public projection, opt-in summary and screenshots survive r
   const dir = text.match(/Overview and screenshots: ([^\n"\\]+)/)?.[1];
   assert.ok(dir);
   assert.ok(dir.startsWith(join(cwd, "sessions", "swarm", sessionManager.getSessionId())));
-  const view = async (): Promise<OverviewView> => JSON.parse(await readFile(join(dir, "view.json"), "utf8"));
+  // Changes in quick succession are written together, shortly after the first.
+  const exported = () => new Promise((resolve) => setTimeout(resolve, 600));
+  const view = async (): Promise<OverviewView> => {
+    await exported();
+    return JSON.parse(await readFile(join(dir, "view.json"), "utf8"));
+  };
+  await exported();
   assert.deepEqual(JSON.parse(await readFile(join(dir, "plan.json"), "utf8")), plan);
   const file = join(dir, "card.png");
   await writeFile(file, Buffer.from("89504e470d0a1a0a", "hex"));

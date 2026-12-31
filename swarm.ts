@@ -273,6 +273,9 @@ export class Swarm {
   private narrating?: Promise<void>;
   private snapshot?: Overview;
   private exportFailed = false;
+  private exported = "";
+  private exportTimer?: ReturnType<typeof setTimeout>;
+  private exportPending = false;
   overviewDir?: string;
   reports: string[] = [];
 
@@ -415,34 +418,51 @@ export class Swarm {
 
   /** Saves everything held back, before the session is closed or left. */
   flush() {
+    this.flushOverview();
     for (const name of this.board.members.keys()) this.flushWorker(name);
     if (!this.lifetime.signal.aborted) this.board.saveTouched();
   }
 
   overview() {
-    return this.snapshot ??= buildOverview(this.board);
+    return this.snapshot ??= buildOverview(this.board, this.overviewDir ? { imageRoots: [this.overviewDir] } : {});
   }
 
+  /** The first change is written at once, those that follow shortly after together. */
   private refreshOverview() {
+    this.snapshot = undefined;
     const file = this.ctx.sessionManager.getSessionFile?.();
-    if (!file || !this.board.id || this.exportFailed) {
-      this.snapshot = buildOverview(this.board);
-      return;
-    }
+    if (!file || !this.board.id || this.exportFailed) return;
     try {
       const root = join(dirname(file), "swarm");
       const session = this.ctx.sessionManager.getSessionId();
       const dir = overviewDir(root, session, this.board.id);
+      if (this.exportTimer && dir === this.overviewDir) {
+        this.exportPending = true;
+        return;
+      }
+      this.exportPending = false;
       this.snapshot = buildOverview(this.board, { imageRoots: [dir] });
+      const { updated_at: _, ...view } = this.snapshot.view;
+      const content = JSON.stringify([dir, this.snapshot.plan, view]);
+      if (content === this.exported) return;
       this.overviewDir = writeOverview(root, session, this.board.id, this.snapshot);
+      this.exported = content;
+      clearTimeout(this.exportTimer);
+      this.exportTimer = setTimeout(() => this.flushOverview(), 500).unref();
     } catch (e) {
-      this.snapshot = buildOverview(this.board);
+      this.snapshot = undefined;
       this.exportFailed = true;
       this.overviewDir = undefined;
       const message = `Swarm Overview export disabled: ${e}`;
       if (this.ctx.hasUI) this.ctx.ui.notify(message, "warning");
       else console.error(message);
     }
+  }
+
+  private flushOverview() {
+    clearTimeout(this.exportTimer);
+    this.exportTimer = undefined;
+    if (this.exportPending) this.refreshOverview();
   }
 
   publishOverview({ running_summary, as_of_seq }: Narration) {
@@ -589,6 +609,8 @@ export class Swarm {
   }
 
   stop() {
+    this.flushOverview();
+    clearTimeout(this.exportTimer);
     this.lifetime.abort();
     clearInterval(this.timer);
     for (const agent of this.agents.values()) agent.abort();

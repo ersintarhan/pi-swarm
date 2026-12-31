@@ -143,3 +143,59 @@ test("BoardView opens the same detail from Roster and from an initial selection"
   view.handleInput("q");
   assert.equal(closed, true);
 });
+
+test("a frame looks at new messages only, and starts over for another swarm", () => {
+  const swarm = fixture();
+  let branches = 0;
+  const { getBranch } = swarm.ctx.sessionManager;
+  swarm.ctx.sessionManager.getBranch = (...args) => { branches++; return getBranch(...args); };
+  const reads = new Map<string, number>();
+  const add = (name: string, text: string) => {
+    const message = fauxAssistantMessage(text);
+    const { content } = message;
+    Object.defineProperty(message, "content", { get() { reads.set(name, (reads.get(name) ?? 0) + 1); return content; } });
+    swarm.board.apply({ type: "history", name: "audit", messages: [message] });
+  };
+  const view = new AgentDetail(swarm, theme, "audit", () => {}, () => {}, () => {});
+  const render = () => view.render(100, 40).join("\n");
+  add("first", "FIRST");
+  for (let i = 0; i < 5; i++) assert.match(render(), /FIRST/);
+  assert.equal(reads.get("first"), 1);
+  assert.equal(branches, 1);
+
+  // A call shown without a result gets it later.
+  const late = fauxToolCall("bash", { command: "make" });
+  swarm.board.apply({ type: "history", name: "audit", messages: [fauxAssistantMessage([late], { stopReason: "toolUse" })] });
+  assert.match(render(), /○ bash\(command: make\)/);
+  swarm.board.apply({ type: "history", name: "audit", messages: [
+    { role: "toolResult", toolCallId: late.id, toolName: "bash", isError: false, timestamp: 9, content: [{ type: "text", text: "BUILT" }] },
+  ] });
+  assert.match(render(), /● bash\(command: make\)/);
+  view.handleInput(end);
+  view.handleInput(" ");
+  assert.match(render(), /BUILT/);
+
+  // Messages that leave memory after they were seen stay in view.
+  swarm.board.release("audit", swarm.board.count("audit"));
+  add("second", "SECOND");
+  assert.match(render(), /FIRST[^]*make[^]*SECOND/);
+  assert.equal(reads.get("first"), 1);
+
+  swarm.board.apply({ type: "start", id: "next", title: "Next", goal: "Next" });
+  assert.doesNotMatch(render(), /FIRST|SECOND/);
+});
+
+test("long texts are shortened in a collapsed step and complete in an open one", () => {
+  const swarm = fixture();
+  const text = `START ${"x ".repeat(5000)}FINISH`;
+  swarm.board.apply({ type: "history", name: "audit", messages: [fauxAssistantMessage(text)] });
+  const view = new AgentDetail(swarm, theme, "audit", () => {}, () => {}, () => {});
+  const render = () => view.render(100, 40).join("\n");
+  assert.match(render(), /START/);
+  assert.doesNotMatch(render(), /FINISH/);
+  view.handleInput(end);
+  view.handleInput(" ");
+  render();
+  view.handleInput(end);
+  assert.match(render(), /FINISH/);
+});

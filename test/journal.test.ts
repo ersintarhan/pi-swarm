@@ -244,3 +244,41 @@ test("a conversation that is partly in the session stays in memory", async (t) =
   again.s.restore();
   assert.deepEqual(plain(again.s.conversation("dev")), plain(s.conversation("dev")));
 });
+
+test("overview changes in quick succession are written together, and the last one always", async (t) => {
+  const { root, s } = await worked(t);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  const path = join(s.overviewDir!, "view.json");
+  assert.ok(path.startsWith(root));
+  const seq = async () => JSON.parse(await readFile(path, "utf8")).as_of_seq;
+  const first = await seq();
+  for (let i = 0; i < 20; i++) s.board.post("dev", `post ${i}`, "working");
+  assert.equal(await seq(), first + 1);
+  assert.equal(s.overview().view.as_of_seq, first + 20);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(await seq(), first + 20);
+
+  const { mtimeMs } = await stat(path);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  s["refreshOverview"](); // Nothing new.
+  assert.equal((await stat(path)).mtimeMs, mtimeMs);
+
+  s.board.post("dev", "one", "working");
+  s.board.post("dev", "last", "done");
+  s.stop();
+  assert.equal(await seq(), first + 22);
+});
+
+test("a member's feed grows with the board and starts over with a new swarm", async (t) => {
+  const { s: { board } } = await worked(t);
+  const bodies = () => board.feed("dev").map((post) => post.body);
+  const before = bodies().length;
+  board.post("dev", "mine", "working");
+  board.post("coordinator", "nobody", "working");
+  board.post("coordinator", "for @dev", "working");
+  assert.deepEqual(bodies().slice(before), ["mine", "for @dev"]);
+  assert.equal(board.posted.get("dev"), board.posts.findLast((post) => post.author === "dev")!.time);
+  board.apply({ type: "start", id: "next", title: "Next", goal: "Next" });
+  assert.deepEqual(bodies(), []);
+  assert.equal(board.posted.size, 0);
+});

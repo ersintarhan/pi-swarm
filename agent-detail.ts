@@ -21,9 +21,8 @@ type Step = {
   result?: "ok" | "error";
 };
 
-export function trajectory(messages: readonly AgentMessage[]) {
-  const steps: Step[] = [];
-  const calls = new Map<string, Step>();
+/** Appends the steps of new messages. `calls` holds the tool calls still without a result. */
+export function trajectory(messages: readonly AgentMessage[], steps: Step[] = [], calls = new Map<string, Step>()) {
   for (const message of messages) {
     if (message.role === "assistant") {
       for (const part of message.content) {
@@ -69,6 +68,9 @@ function lastRunEnd(swarm: Swarm, m: Member) {
   }
 }
 
+/** A collapsed step shows one line, so the rest of a long text isn't looked at. */
+const summaryLength = 2000;
+
 function elapsed(start: number, end: number | undefined) {
   if (end === undefined || !Number.isFinite(start) || !Number.isFinite(end) || end < start) return;
   const seconds = Math.floor((end - start) / 1000);
@@ -79,11 +81,13 @@ export class AgentDetail {
   private line = 0;
   private start = 0;
   private page = 1;
-  private lines: { text: string; step?: number }[] = [];
+  /** Collapsed steps are drawn only when they are in view. */
+  private lines: { text: string | (() => string); step?: number }[] = [];
   private expanded = new Set<number>();
   private expandable: number[] = [];
-  /** Messages no longer in memory, kept while the view is open. */
-  private earlier?: { count: number; messages: AgentMessage[] };
+  private seen = { of: "", count: 0, steps: [] as Step[], calls: new Map<string, Step>() };
+  private wrapped = new WeakMap<Step, { text: string; width: number; lines: string[] }>();
+  private ended?: { key: string; time?: number };
   private reanchor?: { step?: number; offset: number };
   private swarm: Swarm;
   private theme: Theme;
@@ -143,18 +147,40 @@ export class AgentDetail {
     this.refresh();
   }
 
-  private released() {
-    const count = this.swarm.board.released.get(this.name) ?? 0;
-    if (count !== (this.earlier?.count ?? 0)) this.earlier = { count, messages: this.swarm.earlier(this.name) };
-    return this.earlier?.messages ?? [];
+  /** The steps so far. Conversations only grow, so a frame looks at new messages alone. */
+  private steps() {
+    const { swarm: { board, ctx: { sessionManager: manager } }, name } = this;
+    const main = name === "coordinator";
+    // The coordinator's conversation is a branch of the session, which can also change to another one.
+    const of = main ? `${manager.getLeafId()}` : board.id ?? "";
+    const count = main ? 0 : board.count(name);
+    if (this.seen.of !== of || count < this.seen.count) {
+      this.seen = { of, count: 0, steps: [], calls: new Map() };
+      if (main) trajectory(manager.getBranch().flatMap((entry) => entry.type === "message" ? [entry.message] : []), this.seen.steps, this.seen.calls);
+    }
+    const { seen } = this;
+    if (count > seen.count) {
+      const released = board.released.get(name) ?? 0;
+      const messages = board.history.get(name) ?? [];
+      trajectory(seen.count < released ? this.swarm.conversation(name).slice(seen.count) : messages.slice(seen.count - released),
+        seen.steps, seen.calls);
+      seen.count = count;
+    }
+    return seen.steps;
+  }
+
+  private lastRunEnd(member: Member) {
+    const key = `${member.started} ${member.state}`;
+    if (this.ended?.key !== key) this.ended = { key, time: lastRunEnd(this.swarm, member) };
+    return this.ended.time;
   }
 
   private header(height: number, count: string, member: Member | undefined, id: string | undefined) {
-    const { swarm, name, theme: t } = this;
+    const { name, theme: t } = this;
     const heading = t.fg("mdLink", t.bold(`main › ${safe(name)}`));
     if (height < 5) return [heading];
     const state = member?.state;
-    const duration = member && elapsed(member.started, state === "working" ? Date.now() : lastRunEnd(swarm, member));
+    const duration = member && elapsed(member.started, state === "working" ? Date.now() : this.lastRunEnd(member));
     const dot = state === "working" ? t.fg("warning", "●") : state === "paused" || state === "killed"
       ? t.fg("error", "×") : t.fg("muted", "○");
     const status = state === "working" ? "running" : state ?? "unknown";
@@ -165,7 +191,7 @@ export class AgentDetail {
 
   private stepLine(step: Step, open: boolean, width: number) {
     const { theme: t } = this;
-    const summary = flat(step.text);
+    const summary = flat(step.text.slice(0, summaryLength));
     if (step.kind !== "tool")
       return `${t.fg("muted", open ? "▾" : "▸")} ${step.label}${summary ? ` · ${summary}` : ""}`;
     const marker = step.result === "ok" ? t.fg("success", "●") : step.result === "error"
@@ -180,10 +206,13 @@ export class AgentDetail {
     const muted = (text: string) => t.fg("muted", text);
     const rule = t.fg("dim", "─".repeat(Math.min(bodyWidth, 64)));
     const rows: typeof this.lines = [];
-    const push = (text: string, step?: number) => rows.push({ text, step });
-    const wrap = (text: string, indent = "", step?: number) => {
+    const push = (text: string | (() => string), step?: number) => rows.push({ text, step });
+    const indented = (text: string, indent: string) => {
       const prefix = bodyWidth > indent.length ? indent : "";
-      for (const line of wrapTextWithAnsi(text, bodyWidth - prefix.length)) push(prefix + line, step);
+      return wrapTextWithAnsi(text, bodyWidth - prefix.length).map((line) => prefix + line);
+    };
+    const wrap = (text: string, indent = "") => {
+      for (const line of indented(text, indent)) push(line);
     };
     const section = (label: string) => {
       push(rule);
@@ -199,8 +228,14 @@ export class AgentDetail {
     if (!steps.length) push(muted("No steps recorded yet"));
     for (const [i, step] of steps.entries()) {
       const open = this.expanded.has(i);
-      push(this.stepLine(step, open, bodyWidth), step.expanded ? i : undefined);
-      if (open) wrap(step.expanded, "    ", i);
+      push(() => this.stepLine(step, open, bodyWidth), step.expanded ? i : undefined);
+      if (!open) continue;
+      let wrapped = this.wrapped.get(step);
+      if (wrapped?.text !== step.expanded || wrapped.width !== bodyWidth) {
+        wrapped = { text: step.expanded, width: bodyWidth, lines: indented(step.expanded, "    ") };
+        this.wrapped.set(step, wrapped);
+      }
+      for (const line of wrapped.lines) push(line, i);
     }
     if (member?.error) wrap(t.fg("error", `Paused: ${safe(member.error)}`));
     return rows;
@@ -227,11 +262,9 @@ export class AgentDetail {
     const manager = swarm.ctx.sessionManager;
     const id = main ? manager.getSessionId() : agent?.sessionId;
     const tools = main ? swarm.pi.getActiveTools() : agent?.state.tools.map((tool) => tool.name);
-    const history = main
-      ? manager.getBranch().flatMap((entry) => entry.type === "message" ? [entry.message] : [])
-      : [...this.released(), ...(swarm.board.history.get(name) ?? [])];
     const streaming = agent?.state.streamingMessage;
-    const steps = trajectory(streaming && streaming !== history.at(-1) ? [...history, streaming] : history);
+    const recorded = this.steps();
+    const steps = streaming && streaming !== swarm.board.history.get(name)?.at(-1) ? [...recorded, ...trajectory([streaming])] : recorded;
     this.expandable = steps.flatMap((step, i) => step.expanded ? [i] : []);
     const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
     const title = this.header(height, count, member, id);
@@ -255,7 +288,7 @@ export class AgentDetail {
     const viewport = rows.slice(this.start, end).map((row, i) => {
       const active = row.step !== undefined && this.start + i === this.line;
       const prefix = width >= 8 ? (active ? t.fg("mdLink", "› ") : "  ") : "";
-      return prefix + row.text;
+      return prefix + (typeof row.text === "string" ? row.text : row.text());
     });
     while (viewport.length < this.page) viewport.push("");
     const range = t.fg("muted", `(${this.start + 1}–${end} of ${rows.length} lines)`);

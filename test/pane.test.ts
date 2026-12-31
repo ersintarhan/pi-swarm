@@ -170,7 +170,7 @@ test("Roster cards keep the model visible after a member has posted", (t) => {
   const card = { state: "working", level: "high", model: "anthropic/claude-sonnet-5-6" } as const;
   board.update({ ...board.members.get("dev")!, ...card });
   board.update({ ...board.members.get("qa")!, ...card, model: "meta/muse-ember-1.1" });
-  board.posts.find((p) => p.author === "dev")!.time = Date.now() - 29 * 60_000;
+  board.posted.set("dev", Date.now() - 29 * 60_000);
   const roster = (width: number) => {
     const screen = view.render(width).join("\n").replace(/\x1b_G[^\x1b]*\x1b\\/g, "");
     return stripVTControlCharacters(screen.slice(screen.indexOf("Roster ·"), screen.indexOf("Posts ·")));

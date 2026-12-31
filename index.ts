@@ -58,6 +58,8 @@ function loadCoordinatorSkill(ctx: ExtensionContext): string | undefined {
   }
 }
 
+const repaintMs = 200;
+
 export default function swarmExtension(pi: ExtensionAPI) {
   let swarm: Swarm;
   let coordinatorSkill: string | undefined;
@@ -66,6 +68,7 @@ export default function swarmExtension(pi: ExtensionAPI) {
   let overlay = false;
   let editorFocused: (() => boolean) | undefined;
   let refresh: (() => void) | undefined;
+  let repaint: ReturnType<typeof setTimeout> | undefined;
   let unsubscribe: (() => void) | undefined;
   let closeBoard: (() => void) | undefined;
   let tick: ReturnType<typeof setInterval> | undefined;
@@ -359,8 +362,14 @@ export default function swarmExtension(pi: ExtensionAPI) {
   function changed(event?: BoardEvent) {
     if (event && event.type !== "history") activeWebServer()?.update();
     if (event?.type === "resume") dismissedAt = -1;
+    // The tray shows no conversations. Only an open board may.
+    if (event?.type === "history" && !overlay) return;
     if (selection > trayMembers(swarm).length) selection = -1;
-    refresh?.();
+    // Many workers report at once: one frame for all of them.
+    if (refresh) repaint ??= setTimeout(() => {
+      repaint = undefined;
+      refresh?.();
+    }, repaintMs).unref();
   }
 
   function init(ctx: ExtensionContext) {
@@ -401,6 +410,8 @@ export default function swarmExtension(pi: ExtensionAPI) {
   function shutdown(ctx?: ExtensionContext, preserveForReload = false) {
     closeBoard?.();
     clearInterval(tick);
+    clearTimeout(repaint);
+    repaint = undefined;
     unsubscribe?.();
     swarm?.stop();
     refresh = editorFocused = undefined;

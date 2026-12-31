@@ -224,12 +224,15 @@ export class BoardView {
     this.close = close;
     this.showMessage = showMessage;
     if (conversation) this.openConversation(conversation);
-    let lastSecond = 0;
+    let last = Date.now();
     this.timer = setInterval(() => {
-      const second = Math.floor(Date.now() / 1000);
-      if (second !== lastSecond || (!this.conversation && getCapabilities().images === "kitty" &&
-          !this.swarm.board.completed && this.swarm.board.roster.some((m) => m.state === "working"))) refresh();
-      lastSecond = second;
+      const working = this.swarm.board.roster.some((m) => m.state === "working");
+      const bees = working && !this.conversation && !this.swarm.board.completed && getCapabilities().images === "kitty";
+      // Without working members only the age of posts changes. Changes on the board ask for a frame themselves.
+      const wait = bees ? 0 : working ? 1000 : 10_000;
+      if (Date.now() - last < wait) return;
+      last = Date.now();
+      refresh();
     }, beeFrameMs);
     this.timer.unref();
   }
@@ -364,7 +367,7 @@ export class BoardView {
     const selected = roster.findIndex((m) => m.name === this.member);
     const bands = Math.floor((budget - detail) / height);
     const start = cols * windowStart(Math.floor(selected / cols), Math.ceil(roster.length / cols), bands);
-    const latest = new Map(this.swarm.board.posts.map((p) => [p.author, p.time]));
+    const latest = this.swarm.board.posted;
     const body: string[] = [];
     const workerColors = [1, 2, 4, 5];
     // Count hidden members too, so a bee keeps its color when another one is killed.
